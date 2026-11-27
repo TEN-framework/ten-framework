@@ -3,30 +3,76 @@
 # Licensed under the Apache License, Version 2.0.
 # See the LICENSE file for more information.
 #
-from typing import Any, AsyncIterator, Tuple
+import io
+import wave
+from typing import Any, AsyncIterator, Awaitable, Callable, Tuple
 
 from ten_ai_base.const import LOG_CATEGORY_VENDOR
-from ten_ai_base.struct import TTS2HttpResponseEventType
+from ten_ai_base.struct import TTS2HttpResponseEventType, TTSWord
 from ten_ai_base.tts2_http import AsyncTTS2HttpClient
 from ten_runtime import AsyncTenEnv
 from typecast import AsyncTypecast, TypecastError
-from typecast.models import TTSRequestStream
+from typecast.models import TTSRequestStream, TTSRequestWithTimestamps
 
 from .config import TypecastTTSConfig
-from .pcm import StreamingWavToPcm16
+from .pcm import BYTES_PER_SAMPLE, NUMBER_OF_CHANNELS, StreamingWavToPcm16
 
 TYPECAST_STREAM_SAMPLE_RATE = 32000
+
+# Called with (request_id, words) before a segment's audio is yielded. Word
+# times are on the request's audio timeline: 0 is the request's first audio.
+WordsCallback = Callable[[str, list[TTSWord]], Awaitable[None]]
+
+
+def wav_to_pcm(audio: bytes) -> bytes:
+    """PCM16 mono at the stream's rate, from a complete WAV file.
+
+    A whole file is parsed rather than skipping a fixed header, so extra
+    header chunks are handled and a different rate is refused rather than
+    played at the wrong speed.
+    """
+    with wave.open(io.BytesIO(audio)) as wav:
+        rate = wav.getframerate()
+        channels = wav.getnchannels()
+        width = wav.getsampwidth()
+        if (rate, channels, width) != (
+            TYPECAST_STREAM_SAMPLE_RATE,
+            NUMBER_OF_CHANNELS,
+            BYTES_PER_SAMPLE,
+        ):
+            raise ValueError(
+                f"unexpected Typecast audio: {rate} Hz, {channels} channel(s), "
+                f"{width * 8}-bit"
+            )
+        return wav.readframes(wav.getnframes())
+
+
+def pcm_duration_ms(pcm: bytes) -> int:
+    bytes_per_second = (
+        TYPECAST_STREAM_SAMPLE_RATE * BYTES_PER_SAMPLE * NUMBER_OF_CHANNELS
+    )
+    return int(len(pcm) * 1000 / bytes_per_second)
 
 
 class TypecastTTSClient(AsyncTTS2HttpClient):
     """Typecast TTS client backed by the official Typecast Python SDK."""
 
-    def __init__(self, config: TypecastTTSConfig, ten_env: AsyncTenEnv):
+    def __init__(
+        self,
+        config: TypecastTTSConfig,
+        ten_env: AsyncTenEnv,
+        on_words: WordsCallback | None = None,
+    ):
         super().__init__()
         self.config = config
         self.ten_env = ten_env
         self._is_cancelled = False
         self._client: AsyncTypecast | None = None
+        self._on_words = on_words
+        # Audio already produced for the current request, in ms. Word times
+        # of later segments of the same request are offset by it.
+        self._words_request_id: str | None = None
+        self._words_audio_offset_ms = 0
 
         ten_env.log_info(f"TypecastTTS initialized with URL: {self.config.url}")
 
@@ -64,6 +110,13 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
             output["audio_format"] = "wav"
             payload["output"] = output
             payload["text"] = text
+
+            if self.config.enable_words:
+                async for event in self._get_with_timestamps(
+                    payload, request_id
+                ):
+                    yield event
+                return
 
             request = TTSRequestStream.model_validate(payload)
             converter = StreamingWavToPcm16()
@@ -106,6 +159,79 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 else TTS2HttpResponseEventType.ERROR
             )
             yield error_message.encode("utf-8"), event
+
+    async def _get_with_timestamps(
+        self, payload: dict[str, Any], request_id: str
+    ) -> AsyncIterator[Tuple[bytes | None, TTS2HttpResponseEventType]]:
+        """Synthesize one segment with word timestamps (non-streaming)."""
+        if request_id != self._words_request_id:
+            self._words_request_id = request_id
+            self._words_audio_offset_ms = 0
+
+        request = TTSRequestWithTimestamps.model_validate(payload)
+        client = await self._ensure_client()
+
+        self.ten_env.log_debug(
+            f"TypecastTTS: sending timestamps request for request_id: {request_id}"
+        )
+        response = await client.text_to_speech_with_timestamps(
+            request, granularity="word"
+        )
+
+        if self._is_cancelled:
+            self.ten_env.log_debug(
+                f"Cancellation detected, dropping TTS audio for request_id: {request_id}"
+            )
+            yield None, TTS2HttpResponseEventType.FLUSH
+            return
+
+        if response.audio_format != "wav":
+            raise ValueError(
+                f"unexpected Typecast audio_format: {response.audio_format}"
+            )
+
+        pcm = wav_to_pcm(response.audio_bytes)
+        offset_ms = self._words_audio_offset_ms
+        self._words_audio_offset_ms += pcm_duration_ms(pcm)
+
+        words = []
+        for word in response.words or []:
+            start_ms = offset_ms + round(word.start * 1000)
+            end_ms = offset_ms + round(word.end * 1000)
+            words.append(
+                TTSWord(
+                    word=word.text,
+                    start_ms=start_ms,
+                    duration_ms=end_ms - start_ms,
+                )
+            )
+        self.ten_env.log_info(
+            f"TypecastTTS: received {len(words)} words, "
+            f"{pcm_duration_ms(pcm)}ms audio for request_id: {request_id}",
+            category=LOG_CATEGORY_VENDOR,
+        )
+        if self._on_words is not None:
+            await self._on_words(request_id, words)
+
+        chunk_size = self.config.chunk_size
+        chunk_size -= chunk_size % (BYTES_PER_SAMPLE * NUMBER_OF_CHANNELS)
+        chunk_size = max(chunk_size, BYTES_PER_SAMPLE * NUMBER_OF_CHANNELS)
+        for start in range(0, len(pcm), chunk_size):
+            if self._is_cancelled:
+                self.ten_env.log_debug(
+                    f"Cancellation detected, flushing TTS audio for request_id: {request_id}"
+                )
+                yield None, TTS2HttpResponseEventType.FLUSH
+                return
+            yield pcm[start : start + chunk_size], (
+                TTS2HttpResponseEventType.RESPONSE
+            )
+
+        if not self._is_cancelled:
+            self.ten_env.log_debug(
+                f"TypecastTTS: sending END event for request_id: {request_id}"
+            )
+            yield None, TTS2HttpResponseEventType.END
 
     async def clean(self):
         self.ten_env.log_debug("TypecastTTS: clean() called.")

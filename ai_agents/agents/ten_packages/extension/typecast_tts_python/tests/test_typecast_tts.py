@@ -1,6 +1,10 @@
 import sys
 from pathlib import Path
 import asyncio
+import base64
+import io
+import struct
+import wave
 import json
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -23,6 +27,7 @@ from typecast_tts_python.config import TypecastTTSConfig
 from typecast_tts_python.extension import TypecastTTSExtension
 from typecast_tts_python.typecast_tts import TypecastTTSClient
 from typecast import TypecastError, UnauthorizedError
+from typecast.models import TTSWithTimestampsResponse
 
 
 def test_config_defaults_and_forces_wav():
@@ -97,13 +102,16 @@ def test_extension_flushes_dump_tail_added_during_write(tmp_path):
         async def base_finish(self, request_id, reason, log_message=None):
             await self.recorder_map[request_id].flush()
 
-        with patch(
-            "ten_ai_base.helper.write_pcm_to_file",
-            side_effect=delayed_write,
-        ), patch.object(
-            AsyncTTS2HttpExtension,
-            "_send_audio_end_and_finish",
-            base_finish,
+        with (
+            patch(
+                "ten_ai_base.helper.write_pcm_to_file",
+                side_effect=delayed_write,
+            ),
+            patch.object(
+                AsyncTTS2HttpExtension,
+                "_send_audio_end_and_finish",
+                base_finish,
+            ),
         ):
             await writer.write(b"head")
             while not first_write_started.is_set():
@@ -260,6 +268,310 @@ def test_typecast_tts_extension_success():
         api_key="test_api_key",
     )
     mock_client.__aexit__.assert_awaited_once_with(None, None, None)
+
+
+TYPECAST_PROPERTY = {
+    "params": {
+        "api_key": "test_api_key",
+        "voice_id": "test_voice_id",
+        "model": "ssfm-v30",
+    }
+}
+
+
+def make_wav(pcm: bytes, rate=32000, extra_chunk=False) -> bytes:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(pcm)
+    data = out.getvalue()
+    if not extra_chunk:
+        return data
+    # A LIST chunk between "fmt " and "data", as some encoders write.
+    info = b"INFOISFT\x06\x00\x00\x00tester"
+    chunk = b"LIST" + struct.pack("<I", len(info)) + info
+    body = data[12:36] + chunk + data[36:]
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body
+
+
+def make_timestamps_response(
+    pcm: bytes, words, rate=32000, extra_chunk=False
+) -> TTSWithTimestampsResponse:
+    return TTSWithTimestampsResponse(
+        audio=base64.b64encode(
+            make_wav(pcm, rate=rate, extra_chunk=extra_chunk)
+        ).decode(),
+        audio_format="wav",
+        audio_duration=len(pcm) / 64000,
+        words=[
+            {"text": text, "start": start, "end": end}
+            for text, start, end in words
+        ],
+    )
+
+
+def make_mock_sdk(timestamps_responses=None, stream=None):
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.text_to_speech_with_timestamps = AsyncMock(
+        side_effect=list(timestamps_responses or [])
+    )
+    if stream is not None:
+        mock_client.text_to_speech_stream = MagicMock(side_effect=stream)
+    else:
+        mock_client.text_to_speech_stream = MagicMock(
+            side_effect=AssertionError("streaming must not be used")
+        )
+    return mock_client
+
+
+class TypecastWordsTester(AsyncExtensionTester):
+    """Sends text segments of one request and records text results/audio."""
+
+    def __init__(self, segments, metadata=None):
+        super().__init__()
+        self.segments = segments
+        self.metadata = metadata or {}
+        self.text_results = []
+        self.received_audio_chunks = []
+        self.events = []
+        self.data_names = []
+        self.audio_end_received = False
+
+    async def on_start(self, ten_env: AsyncTenEnvTester) -> None:
+        for text, text_input_end in self.segments:
+            tts_input = TTSTextInput(
+                request_id="tts_request_1",
+                text=text,
+                text_input_end=text_input_end,
+                metadata=self.metadata,
+            )
+            data = Data.create("tts_text_input")
+            data.set_property_from_json(None, tts_input.model_dump_json())
+            await ten_env.send_data(data)
+        asyncio.create_task(self._stop_on_timeout(ten_env))
+
+    async def on_data(self, ten_env: AsyncTenEnvTester, data: Data) -> None:
+        name = data.get_name()
+        self.data_names.append(name)
+        if name == "tts_text_result":
+            data_json, _ = data.get_property_to_json()
+            self.text_results.append(json.loads(data_json))
+            self.events.append("text")
+        elif name == "tts_audio_end":
+            self.audio_end_received = True
+            ten_env.stop_test()
+
+    async def on_audio_frame(self, ten_env: AsyncTenEnvTester, audio_frame):
+        buf = audio_frame.lock_buf()
+        try:
+            self.received_audio_chunks.append(bytes(buf))
+            self.events.append("audio")
+        finally:
+            audio_frame.unlock_buf(buf)
+
+    async def _stop_on_timeout(self, ten_env: AsyncTenEnvTester) -> None:
+        await asyncio.sleep(10)
+        ten_env.stop_test(
+            TenError.create(
+                error_code=TenErrorCode.ErrorCodeGeneric,
+                error_message="test timeout",
+            )
+        )
+
+
+def run_words_tester(tester, mock_client, enable_words=True):
+    property_json = {**TYPECAST_PROPERTY, "enable_words": enable_words}
+    with patch(
+        "typecast_tts_python.typecast_tts.AsyncTypecast",
+        return_value=mock_client,
+    ):
+        tester.set_test_mode_single(
+            "typecast_tts_python", json.dumps(property_json)
+        )
+        err = tester.run()
+    assert err is None, err.error_message() if err else ""
+    assert tester.audio_end_received
+
+
+def words_of(result):
+    return [
+        (w["word"], w["start_ms"], w["duration_ms"]) for w in result["words"]
+    ]
+
+
+def test_enable_words_sends_text_result_and_audio():
+    pcm = bytes(range(256)) * 10
+    response = make_timestamps_response(
+        pcm, [("hello", 0.0, 0.25), ("typecast.", 0.3, 0.8)]
+    )
+    mock_client = make_mock_sdk([response])
+    tester = TypecastWordsTester(
+        [("hello typecast.", True)],
+        metadata={"session_id": "s1", "turn_id": 3},
+    )
+
+    run_words_tester(tester, mock_client)
+
+    mock_client.text_to_speech_stream.assert_not_called()
+    request = mock_client.text_to_speech_with_timestamps.await_args.args[0]
+    assert request.text == "hello typecast."
+    assert request.output.audio_format == "wav"
+    assert (
+        mock_client.text_to_speech_with_timestamps.await_args.kwargs[
+            "granularity"
+        ]
+        == "word"
+    )
+
+    assert len(tester.text_results) == 1
+    result = tester.text_results[0]
+    assert words_of(result) == [
+        ("hello", 0, 250),
+        (" ", 250, 0),
+        ("typecast.", 300, 500),
+    ]
+    assert result["text"] == "hello typecast."
+    assert result["start_ms"] == 0
+    assert result["duration_ms"] == 800
+    assert result["text_result_end"] is True
+    assert result["metadata"]["session_id"] == "s1"
+    assert result["metadata"]["turn_id"] == 3
+    assert result["metadata"]["turn_seq_id"] == 0
+    assert result["metadata"]["turn_status"] == 1
+    assert b"".join(tester.received_audio_chunks) == pcm
+    assert tester.events[0] == "text"
+
+
+def test_enable_words_reads_wav_with_extra_header_chunks():
+    pcm = bytes(range(256)) * 4
+    response = make_timestamps_response(
+        pcm, [("hello", 0.0, 0.01)], extra_chunk=True
+    )
+    tester = TypecastWordsTester([("hello", True)])
+
+    run_words_tester(tester, make_mock_sdk([response]))
+
+    assert b"".join(tester.received_audio_chunks) == pcm
+    assert len(tester.text_results) == 1
+
+
+def test_enable_words_refuses_audio_at_another_rate():
+    pcm = bytes(range(256)) * 4
+    response = make_timestamps_response(pcm, [("hello", 0.0, 0.01)], rate=24000)
+    tester = TypecastWordsTester([("hello", True)])
+
+    run_words_tester(tester, make_mock_sdk([response]))
+
+    assert "error" in tester.data_names
+    assert tester.received_audio_chunks == []
+    assert tester.text_results == []
+
+
+def test_enable_words_offsets_later_segments_of_a_request():
+    # 32000 bytes of PCM16 mono at 32 kHz is 500 ms of audio.
+    pcm_1 = b"\x01\x00" * 16000
+    pcm_2 = b"\x02\x00" * 8000
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(pcm_1, [("hello", 0.0, 0.4)]),
+            make_timestamps_response(pcm_2, [("world.", 0.1, 0.25)]),
+        ]
+    )
+    tester = TypecastWordsTester([("hello", False), ("world.", True)])
+
+    run_words_tester(tester, mock_client)
+
+    assert len(tester.text_results) == 2
+    first, second = tester.text_results
+    assert words_of(first) == [("hello", 0, 400)]
+    assert words_of(second) == [(" ", 400, 0), ("world.", 600, 150)]
+    assert first["text"] + second["text"] == "hello world."
+    assert second["start_ms"] == 400
+    assert second["duration_ms"] == 350
+    assert [r["metadata"]["turn_seq_id"] for r in tester.text_results] == [
+        0,
+        1,
+    ]
+    assert [r["metadata"]["turn_status"] for r in tester.text_results] == [
+        0,
+        1,
+    ]
+    assert [r["text_result_end"] for r in tester.text_results] == [
+        False,
+        True,
+    ]
+    assert b"".join(tester.received_audio_chunks) == pcm_1 + pcm_2
+
+
+def test_enable_words_empty_final_segment_closes_transcript():
+    pcm = b"\x01\x00" * 100
+    mock_client = make_mock_sdk(
+        [make_timestamps_response(pcm, [("hello", 0.0, 0.004)])]
+    )
+    tester = TypecastWordsTester([("hello", False), ("", True)])
+
+    run_words_tester(tester, mock_client)
+
+    assert mock_client.text_to_speech_with_timestamps.await_count == 1
+    assert len(tester.text_results) == 2
+    last = tester.text_results[-1]
+    assert last["text"] == ""
+    assert last["words"] == []
+    assert last["text_result_end"] is True
+    assert last["metadata"]["turn_status"] == 1
+    assert tester.text_results[0]["text_result_end"] is False
+
+
+def test_enable_words_false_streams_without_text_result():
+    pcm = b"\x01\x02\x03\x04"
+
+    def stream(request, chunk_size):
+        async def gen():
+            yield b"h" * 44 + pcm
+
+        return gen()
+
+    mock_client = make_mock_sdk(stream=stream)
+    tester = TypecastWordsTester([("hello typecast", True)])
+
+    run_words_tester(tester, mock_client, enable_words=False)
+
+    mock_client.text_to_speech_stream.assert_called_once()
+    mock_client.text_to_speech_with_timestamps.assert_not_called()
+    assert tester.text_results == []
+    assert b"".join(tester.received_audio_chunks) == pcm
+
+
+def test_enable_words_is_not_sent_to_typecast():
+    config = TypecastTTSConfig.model_validate_json(
+        json.dumps({**TYPECAST_PROPERTY, "enable_words": True})
+    )
+    config.update_params()
+    config.validate()
+
+    assert config.enable_words is True
+    assert "enable_words" not in config.params
+
+    mock_client = make_mock_sdk(
+        [make_timestamps_response(b"\x01\x00", [("hi", 0.0, 0.0)])]
+    )
+    client = TypecastTTSClient(config, MagicMock())
+
+    async def collect():
+        with patch(
+            "typecast_tts_python.typecast_tts.AsyncTypecast",
+            return_value=mock_client,
+        ):
+            return [event async for event in client.get("hi", "request-id")]
+
+    events = asyncio.run(collect())
+    assert events[-1] == (None, TTS2HttpResponseEventType.END)
+    request = mock_client.text_to_speech_with_timestamps.await_args.args[0]
+    assert "enable_words" not in request.model_dump()
 
 
 if __name__ == "__main__":

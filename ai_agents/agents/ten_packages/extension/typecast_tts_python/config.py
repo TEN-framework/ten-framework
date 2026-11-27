@@ -35,6 +35,13 @@ class TypecastTTSConfig(AsyncTTS2HttpConfig):
         ge=1,
         description="Maximum bytes read from each Typecast streaming chunk",
     )
+    enable_words: bool = Field(
+        default=False,
+        description=(
+            "Send word timestamps as tts_text_result. Uses Typecast's "
+            "non-streaming with-timestamps endpoint instead of streaming."
+        ),
+    )
 
     def update_params(self) -> None:
         if "url" in self.params:
