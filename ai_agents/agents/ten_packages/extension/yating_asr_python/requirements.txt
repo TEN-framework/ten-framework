@@ -1,0 +1,3 @@
+aiofiles
+aiohttp>=3.10.0
+pydantic>=2.13.4

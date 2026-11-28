@@ -1,0 +1,14 @@
+{
+  "auto_connect": true,
+  "url": "wss://asr.api.yating.tw/ws/v1/",
+  "params": {
+    "api_key": "${env:YATING_ASR_API_KEY}",
+    "token_url": "https://asr.api.yating.tw/v1/token",
+    "pipeline": "asr-zh-tw-std",
+    "language": "zh-TW",
+    "chunk_size_bytes": 2000,
+    "finalize_mode": "empty_frame_then_reconnect",
+    "finalize_timeout_ms": 15000,
+    "max_reconnect_attempts": 2
+  }
+}
