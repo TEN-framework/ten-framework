@@ -50,6 +50,7 @@ _EXTENSIONS_WITH_CONNECTION_STATUS = frozenset(
         "soniox_asr_python",
         "speko_asr_python",
         "tencent_asr_python",
+        "yating_asr_python",
     }
 )
 
@@ -477,7 +478,11 @@ def _load_test_config(config_dir: str, config_file: str) -> dict[str, Any]:
         return json.load(config_file_handle)
 
 
-def test_connection_status(extension_name: str, config_dir: str) -> None:
+def test_connection_status(
+    extension_name: str,
+    asr_config: dict[str, Any],
+    asr_audio_file: str,
+) -> None:
     """Verify ASR extension reports connection_status_changed on connect."""
 
     if extension_name not in _EXTENSIONS_WITH_CONNECTION_STATUS:
@@ -485,10 +490,8 @@ def test_connection_status(extension_name: str, config_dir: str) -> None:
             f"{extension_name} does not report connection_status_changed yet"
         )
 
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
-    config = _load_test_config(config_dir, CONNECTION_STATUS_CONFIG_FILE)
+    audio_file_path = asr_audio_file
+    config = asr_config
 
     print(f"Using test configuration: {config}")
     print(f"Audio file path: {audio_file_path}")
@@ -507,7 +510,7 @@ def test_connection_status(extension_name: str, config_dir: str) -> None:
 
 
 def test_connection_status_reconnection(
-    extension_name: str, config_dir: str
+    extension_name: str, config_dir: str, asr_audio_file: str
 ) -> None:
     """Verify connection_status_changed transitions during reconnection."""
 
@@ -516,9 +519,7 @@ def test_connection_status_reconnection(
             f"{extension_name} does not report connection_status_changed yet"
         )
 
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
+    audio_file_path = asr_audio_file
     config = _load_test_config(config_dir, RECONNECTION_CONFIG_FILE)
 
     print(f"Using test configuration: {config}")

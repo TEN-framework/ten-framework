@@ -30,7 +30,6 @@ FRAME_INTERVAL_MS = 10
 TOTAL_FRAMES = 30
 
 # Constants for test configuration
-DUMP_CONFIG_FILE = "property_en.json"
 DUMP_SESSION_ID = "test_dump_session_123"
 DUMP_EXPECTED_LANGUAGE = "en-US"
 
@@ -256,17 +255,15 @@ def get_dump_file_path(temp_dir: Path, original_audio_file_path: str) -> Path:
     return dump_file_path
 
 
-def test_dump(extension_name: str, config_dir: str) -> None:
+def test_dump(
+    extension_name: str,
+    asr_profile: Any,
+    asr_config: dict[str, Any],
+    asr_audio_file: str,
+) -> None:
     """Verify ASR dump functionality with audio file output."""
 
-    # Get config file path
-    config_file_path = os.path.join(config_dir, DUMP_CONFIG_FILE)
-    if not os.path.exists(config_file_path):
-        raise FileNotFoundError(f"Config file not found: {config_file_path}")
-
-    # Load config file
-    with open(config_file_path, "r") as f:
-        config: dict[str, Any] = json.load(f)
+    config = asr_config
 
     # Create temporary directory for dump file
     temp_dir = Path(tempfile.gettempdir()) / str(uuid.uuid4())
@@ -279,15 +276,12 @@ def test_dump(extension_name: str, config_dir: str) -> None:
     config["dump"] = True
     config["dump_path"] = str(temp_dir)
 
-    # Get audio file path
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
+    audio_file_path = asr_audio_file
 
     # Create and run tester
     tester = DumpTester(
         session_id=DUMP_SESSION_ID,
-        expected_language=DUMP_EXPECTED_LANGUAGE,
+        expected_language=asr_profile.expected_language,
         audio_file_path=audio_file_path,
     )
 

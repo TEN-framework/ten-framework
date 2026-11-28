@@ -17,7 +17,6 @@ from ten_runtime import (
 )
 import json
 import asyncio
-import os
 
 
 # Constants for audio configuration
@@ -26,7 +25,6 @@ AUDIO_SAMPLE_RATE = 16000
 FRAME_INTERVAL_MS = 10
 
 # Constants for test configuration
-METRICS_CONFIG_FILE = "property_en.json"
 METRICS_SESSION_ID = "test_metrics_session_123"
 METRICS_EXPECTED_LANGUAGE = "en-US"
 
@@ -423,26 +421,20 @@ class MetricsTester(AsyncExtensionTester):
         ten_env.log_info("Test stopped")
 
 
-def test_metrics(extension_name: str, config_dir: str) -> None:
+def test_metrics(
+    extension_name: str,
+    asr_profile: Any,
+    asr_config: dict[str, Any],
+    asr_audio_file: str,
+) -> None:
     """Verify ASR metrics functionality with TTFW and TTLW metrics."""
 
-    # Audio file path
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
-
-    # Get config file path
-    config_file_path = os.path.join(config_dir, METRICS_CONFIG_FILE)
-    if not os.path.exists(config_file_path):
-        raise FileNotFoundError(f"Config file not found: {config_file_path}")
-
-    # Load config file
-    with open(config_file_path, "r") as f:
-        config: dict[str, Any] = json.load(f)
+    audio_file_path = asr_audio_file
+    config = asr_config
 
     # Expected test results
     expected_result = {
-        "language": METRICS_EXPECTED_LANGUAGE,
+        "language": asr_profile.expected_language,
         "session_id": METRICS_SESSION_ID,
     }
 

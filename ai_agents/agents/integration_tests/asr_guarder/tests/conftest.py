@@ -3,8 +3,11 @@
 # Licensed under the Apache License, Version 2.0.
 # See the LICENSE file for more information.
 #
+import asyncio
 import json
+import sys
 import threading
+from pathlib import Path
 from typing import Any
 from typing_extensions import override
 from _pytest.config import Notset
@@ -13,6 +16,20 @@ from ten_runtime import (
     App,
     TenEnv,
 )
+
+from .asr_guarder_profile import (
+    AsrGuarderProfile,
+    get_asr_guarder_profile,
+)
+
+# AsyncExtensionTester creates its callback loop with asyncio.run(). On the
+# platforms where ten_runtime_python depends on uvloop, use that supported loop
+# so callbacks and stop_test() execute correctly. The runtime requirements do
+# not install uvloop on Windows.
+if sys.platform != "win32":
+    import uvloop
+
+    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
 
 
 class FakeApp(App):
@@ -125,3 +142,23 @@ def extension_name(request: pytest.FixtureRequest) -> Any | Notset:
 @pytest.fixture
 def config_dir(request: pytest.FixtureRequest) -> Any | Notset:
     return request.config.getoption("--config_dir")
+
+
+@pytest.fixture
+def asr_profile(extension_name: str) -> AsrGuarderProfile:
+    return get_asr_guarder_profile(extension_name)
+
+
+@pytest.fixture
+def asr_config(
+    config_dir: str, asr_profile: AsrGuarderProfile
+) -> dict[str, Any]:
+    config_path = asr_profile.resolve_config_file(config_dir)
+    with open(config_path, "r", encoding="utf-8") as config_file:
+        return json.load(config_file)
+
+
+@pytest.fixture
+def asr_audio_file(asr_profile: AsrGuarderProfile) -> str:
+    test_data_dir = Path(__file__).parent / "test_data"
+    return asr_profile.resolve_audio_file(str(test_data_dir))

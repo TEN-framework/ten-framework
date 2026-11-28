@@ -26,7 +26,6 @@ AUDIO_SAMPLE_RATE = 16000
 FRAME_INTERVAL_MS = 10
 
 # Constants for test configuration
-AUDIO_TIMESTAMP_CONFIG_FILE = "property_en.json"
 AUDIO_TIMESTAMP_SESSION_ID = "test_audio_timestamp_session_123"
 AUDIO_TIMESTAMP_EXPECTED_LANGUAGE = "en-US"
 
@@ -623,7 +622,12 @@ class AudioTimestampAsrTester(AsyncExtensionTester):
         ten_env.log_info("Test stopped")
 
 
-def test_audio_timestamp(extension_name: str, config_dir: str) -> None:
+def test_audio_timestamp(
+    extension_name: str,
+    asr_profile: Any,
+    asr_config: dict[str, Any],
+    asr_audio_file: str,
+) -> None:
     """Verify ASR result timestamp fields meet requirements."""
 
     print("=" * 80)
@@ -631,23 +635,12 @@ def test_audio_timestamp(extension_name: str, config_dir: str) -> None:
     print("📋 Validate ASR result timestamp fields and accuracy")
     print("=" * 80)
 
-    # Audio file path
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
-
-    # Get config file path
-    config_file_path = os.path.join(config_dir, AUDIO_TIMESTAMP_CONFIG_FILE)
-    if not os.path.exists(config_file_path):
-        raise FileNotFoundError(f"Config file not found: {config_file_path}")
-
-    # Load config file
-    with open(config_file_path, "r") as f:
-        config: dict[str, Any] = json.load(f)
+    audio_file_path = asr_audio_file
+    config = asr_config
 
     # Expected test results
     expected_result = {
-        "language": AUDIO_TIMESTAMP_EXPECTED_LANGUAGE,
+        "language": asr_profile.expected_language,
         "session_id": AUDIO_TIMESTAMP_SESSION_ID,
     }
 

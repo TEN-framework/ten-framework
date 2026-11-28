@@ -17,7 +17,6 @@ from ten_runtime import (
 )
 import json
 import asyncio
-import os
 from .id_group_manager import AsrIdGroupManager, AsrResultGroup
 
 
@@ -27,7 +26,6 @@ AUDIO_SAMPLE_RATE = 16000
 FRAME_INTERVAL_MS = 10
 
 # Constants for test configuration
-ASR_FINALIZE_CONFIG_FILE = "property_en.json"
 ASR_FINALIZE_SESSION_ID = "test_asr_finalize_session_123"
 ASR_FINALIZE_EXPECTED_LANGUAGE = "en-US"
 
@@ -517,26 +515,20 @@ class AsrFinalizeTester(AsyncExtensionTester):
         ten_env.log_info("Test stopped")
 
 
-def test_asr_finalize(extension_name: str, config_dir: str) -> None:
+def test_asr_finalize(
+    extension_name: str,
+    asr_profile: Any,
+    asr_config: dict[str, Any],
+    asr_audio_file: str,
+) -> None:
     """Verify ASR extension finalize functionality with single audio send and finalize validation."""
 
-    # Audio file path
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
-
-    # Get config file path
-    config_file_path = os.path.join(config_dir, ASR_FINALIZE_CONFIG_FILE)
-    if not os.path.exists(config_file_path):
-        raise FileNotFoundError(f"Config file not found: {config_file_path}")
-
-    # Load config file
-    with open(config_file_path, "r") as f:
-        config: dict[str, Any] = json.load(f)
+    audio_file_path = asr_audio_file
+    config = asr_config
 
     # Expected test results
     expected_result = {
-        "language": ASR_FINALIZE_EXPECTED_LANGUAGE,
+        "language": asr_profile.expected_language,
         "session_id": ASR_FINALIZE_SESSION_ID,
     }
 

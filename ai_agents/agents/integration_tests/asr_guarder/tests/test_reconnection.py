@@ -339,13 +339,13 @@ class AsrReconnectionTester(AsyncExtensionTester):
         )
 
 
-def test_reconnection(extension_name: str, config_dir: str) -> None:
+def test_reconnection(
+    extension_name: str, config_dir: str, asr_audio_file: str
+) -> None:
     """Test ASR extension reconnection mechanism using invalid credentials."""
 
     # Audio file path
-    audio_file_path = os.path.join(
-        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
-    )
+    audio_file_path = asr_audio_file
 
     # Get config file path
     config_file_path = os.path.join(config_dir, DEFAULT_CONFIG_FILE)
