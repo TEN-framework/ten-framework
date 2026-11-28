@@ -1121,3 +1121,81 @@ extension；不能只在程式碼裡加入無文件的特殊判斷。
 3. Guarder 的台語 PCM preflight 在 extension 啟動前執行；case 必須逐項且
    經人工核准。任何失敗都先修正 mock／程式，不以重跑碰運氣。
 4. 真實 graph smoke 不在本 PR 範圍，也不應為本次提交再消耗 token。
+
+## 20. Pull Request 與合併狀態
+
+本節是 2026-11-28 23:58 CST（UTC+8）取得的 GitHub snapshot。CI、review、
+diff 統計與 merge state 會隨後續 commit 和 workflow 執行而改變；即時狀態
+以 [PR #2432](https://github.com/TEN-framework/ten-framework/pull/2432)
+為準。本 snapshot 的 head 是 `30fcb77b4`，尚未包含新增本節的文件 commit；
+push 本節後 GitHub 會重新計算 diff 並啟動新一輪 checks。
+
+### 20.1 PR 基本資料
+
+| 項目 | Snapshot 值 |
+| --- | --- |
+| PR | [TEN-framework/ten-framework#2432](https://github.com/TEN-framework/ten-framework/pull/2432) |
+| Title | `feat(asr): add yating streaming asr extension` |
+| Author | `harold-2022-cloud` |
+| 狀態 | Open、Ready for review（非 Draft） |
+| 建立時間 | 2026-11-28 23:54:47 CST |
+| Base | `TEN-framework/ten-framework:main` |
+| Head | `harold-2022-cloud/ten-framework:feat/yating-asr-python` |
+| Snapshot commits | 3 |
+| Snapshot diff | 49 files、+5303 / -145 |
+| Git mergeability | `MERGEABLE` |
+| GitHub merge state | `BLOCKED` |
+| Review decision | `REVIEW_REQUIRED` |
+| Requested reviewers | `halajohn`、`plutoless` |
+| Reviews / comments | 0 / 0 |
+| Labels / assignees | 無 / 無 |
+
+`MERGEABLE` 表示 Git 層沒有和 `main` 的 merge conflict；`BLOCKED` 表示尚有
+required review、pending checks 或 failed checks，不能解讀為程式碼衝突。
+
+### 20.2 Snapshot commits
+
+| Commit | 內容 |
+| --- | --- |
+| `329e37726` | `feat(asr): add yating streaming asr extension` |
+| `e17e82875` | `test(asr): add provider-aware asr guarder profiles` |
+| `30fcb77b4` | `docs(asr): document yating integration validation` |
+
+PR scope 包含 Yating extension、extension-local tests、quota-safe wire probe、
+provider-aware ASR guarder routing/capability、README 與本設計文件。台語 WAV、
+raw PCM、API key、generated `.ten` runtime 和其他工作樹專案均未提交。
+
+### 20.3 CI snapshot
+
+23:58 CST 共觀察到 47 個 checks：9 passed、2 failed、36 pending。
+
+已通過的主要 gate：
+
+- commit message lint 與 PR title lint。
+- CodeQL orchestration gate。
+- Linux x64 與 macOS ARM64 的 from-scratch Python 3.10 build。
+- Linux、Windows 與 macOS 的多個 workflow dispatch/status gate。
+
+失敗項目：
+
+1. 自動 review workflow：workflow 明確記錄 fork PR author 對 upstream 只有
+   `read` 權限，而該 workflow 設定不允許 fork PR，因此在開始 code review
+   前結束。這是 repository permission/policy gate，不是本 PR 程式或測試
+   failure；需要 maintainer 調整 workflow／權限或由 maintainer 觸發。
+2. [Windows MinGW debug build](https://github.com/TEN-framework/ten-framework/actions/runs/46162345428/job/141032251121)：
+   job 以 exit code 1 結束；snapshot 時同一 workflow 仍在執行，因此完整
+   failed-step log 尚不可取得，是否由本 PR 引起仍待確認。現有 annotation
+   只有 generic exit-code failure，另有 Node.js 20 deprecation warning，不能
+   據此把 deprecation warning 判定為 build root cause。
+
+其餘 36 個 pending checks 包含 CodeQL language analysis、跨平台 build、
+Docker examples、from-scratch platforms 與另一個自動 review。文件更新 push
+後 checks 會重新觸發，因此上述數量只代表此 snapshot。
+
+### 20.4 目前處置
+
+1. 不為 CI status 更新重新呼叫 Yating；vendor validation 已完成且額度關閉。
+2. 等待新一輪 CI 收斂後，再讀取 MinGW failed-step log 並判斷是否需要修正。
+3. 等待 requested reviewers；目前沒有 reviewer comment 或 change request。
+4. 自動 review 的 fork permission failure 應由 upstream maintainer 處理，
+   不以修改 extension 或重跑 Yating 規避。
