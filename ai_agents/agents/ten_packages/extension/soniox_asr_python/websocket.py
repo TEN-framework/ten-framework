@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -8,9 +7,6 @@ from typing import Callable, Optional, Any
 
 import websockets
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
-
-_LOG = logging.getLogger(__name__)
-
 
 @dataclass
 class QueueItem:
@@ -161,7 +157,7 @@ class SonioxWebsocketClient:
         try:
             await self._call(SonioxWebsocketEvents.EXCEPTION, exception)
         except Exception:
-            _LOG.exception("Failed to deliver exception event")
+            pass
         finally:
             await self._call(
                 SonioxWebsocketEvents.CLOSE, close_code, close_message
