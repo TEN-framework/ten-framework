@@ -8,6 +8,7 @@ from typing import Callable, Optional, Any
 import websockets
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
+
 @dataclass
 class QueueItem:
     """Queue item that can carry a callback to be executed before sending."""
