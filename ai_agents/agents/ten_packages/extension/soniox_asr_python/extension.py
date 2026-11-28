@@ -754,13 +754,23 @@ class SonioxASRExtension(AsyncASRBaseExtension):
                 message=vendor_message,
             )
 
-        await self.on_disconnected(
-            code=0, message="closed", vendor_info=vendor_info
-        )
+        try:
+            await self.on_disconnected(
+                code=0, message="closed", vendor_info=vendor_info
+            )
+        except Exception as e:
+            self.ten_env.log_error(
+                f"on_disconnected failed, continuing close handling: {e}"
+            )
 
         if self._pending_close_finalize:
             self._pending_close_finalize = False
-            await self._finalize_end("disconnect")
+            try:
+                await self._finalize_end("disconnect")
+            except Exception as e:
+                self.ten_env.log_error(
+                    f"finalize_end on disconnect failed: {e}"
+                )
 
             if self._fatal_error:
                 return
