@@ -1297,6 +1297,71 @@ async def test_a_late_finalize_of_a_never_commits_bs_stream():
 
 
 @pytest.mark.asyncio
+async def test_a_late_finalize_of_a_keeps_bs_result_id():
+    fake = FakeRelay(final_every=1000)
+    async with relay(fake) as origin:
+        ext, events = extension(origin)
+        await ext.start_connection()
+        await ext._handle_audio_frame(ext.ten_env, session_frame(block(1), "A"))
+        await ext._handle_audio_frame(ext.ten_env, session_frame(block(2), "B"))
+        await wait_until(
+            lambda: any(
+                r["text"] == "w2" for r in payloads(events, "asr_result")
+            )
+        )
+        # A's finalize arrives between B's interim and B's final.
+        await ext.on_data(ext.ten_env, finalize_as("a", "A"))
+        await asyncio.sleep(0.1)
+        await ext.on_data(ext.ten_env, finalize_as("b", "B"))
+        await asyncio.sleep(0.1)
+        await ext.stop_connection()
+    w2 = [r for r in payloads(events, "asr_result") if r["text"] == "w2"]
+    assert [r["final"] for r in w2] == [False, True]
+    assert w2[0]["id"] == w2[1]["id"]
+    ends = payloads(events, "asr_finalize_end")
+    assert [end["finalize_id"] for end in ends] == ["a", "b"]
+    assert ends[0]["metadata"]["session_id"] == "A"
+    # A's finalize ended no turn of B: no TTLW of its own.
+    assert len(ttlw_metrics(events)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_late_finalize_of_a_keeps_the_audio_b_holds_while_disconnected():
+    fake = FakeRelay(
+        final_every=1000,
+        # B's first dial is refused, so B's audio waits in the buffer.
+        refuse=lambda index: (
+            {"code": "provider_unavailable", "retryable": True}
+            if index == 1
+            else None
+        ),
+    )
+    async with relay(fake) as origin:
+        ext, events = extension(origin)
+        ext.RECONNECT_DELAYS = (0.3,)
+        await ext.start_connection()
+        await ext._handle_audio_frame(ext.ten_env, session_frame(block(1), "A"))
+        await ext._handle_audio_frame(ext.ten_env, session_frame(block(2), "B"))
+        await wait_until(lambda: len(fake.dials) == 2)
+        assert not ext.is_connected()
+        await ext.on_data(ext.ten_env, finalize_as("a", "A"))
+        await wait_until(lambda: len(fake.dials) == 3 and ext.is_connected())
+        # The base consumer's part: the held frames go out after ready.
+        while not ext.audio_frames_queue.empty():
+            held = ext.audio_frames_queue.get_nowait()
+            await ext._handle_audio_frame(ext.ten_env, held)
+        await ext.on_data(ext.ten_env, finalize_as("b", "B"))
+        await asyncio.sleep(0.2)
+        await ext.stop_connection()
+    owners = {
+        r["text"]: r["metadata"].get("session_id")
+        for r in payloads(events, "asr_result")
+        if r["final"]
+    }
+    assert owners == {"w1": "A", "w2": "B"}, owners
+
+
+@pytest.mark.asyncio
 async def test_a_refused_continuation_reports_the_gap_even_when_b_comes_later():
     fake = FakeRelay(
         final_every=1000,

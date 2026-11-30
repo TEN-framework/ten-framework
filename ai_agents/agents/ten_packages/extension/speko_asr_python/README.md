@@ -113,7 +113,9 @@ the plain reconnect behaviour.
 - One stream carries one TEN `session_id`. A frame of another session finishes
   the stream (its last results report under its own session); the new session
   gets a fresh stream, new result ids and its own reconnect budget. A finalize
-  for a session that has ended commits nothing.
+  for a session that has ended only sends its `asr_finalize_end`: it drops no
+  held audio, commits nothing, reports no TTLW and leaves the current turn's
+  result id alone.
 - A finalize commits the stream's audio and waits up to
   `finalize_timeout_sec`. A commit that times out, or that the stream could not
   answer, is over: the finalize ends without TTLW, and a late answer is an

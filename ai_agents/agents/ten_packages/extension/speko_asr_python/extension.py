@@ -740,8 +740,14 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         acknowledged = False
         epoch = self._connection_epoch
         turn_id = self.uuid
+        ended = False
         try:
             async with self._io_lock:
+                if self._finalizes_ended_session():
+                    # Its stream is gone and the current turn is another
+                    # session's: leave its audio, commit and result id alone.
+                    ended = True
+                    return
                 if not self.is_connected():
                     # The finalize ends this turn; its held audio must not be
                     # replayed into a later one.
@@ -801,6 +807,8 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                             "session_id", self.session_id
                         )
                     try:
+                        if ended:
+                            self.last_finalize_time = None
                         if acknowledged and self.last_finalize_time is not None:
                             # No non-empty final consumed the finalize: the
                             # provider had already finalized the turn, or the
@@ -815,20 +823,23 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                         await self.send_asr_finalize_end()
                     finally:
                         self.metadata, self.session_id = previous
-                        if self.uuid == turn_id:
+                        if self.uuid == turn_id and not ended:
                             # No final ended the turn (timeout, empty answer,
                             # disconnect or error). The next turn takes a new
                             # result id; a late final keeps this one.
                             self.uuid = self._get_uuid()
 
+    def _finalizes_ended_session(self) -> bool:
+        """A finalize of a TEN session whose stream has ended."""
+        if not self.config or not self.config.continuation:
+            return False
+        context = self._finalize_context or {}
+        return str(context.get("session_id")) in self._ended_sessions
+
     async def _commit_stream(self, client: SpekoASRClient) -> bool:
         """Commit a continuing stream's audio: True once answered. A commit
         that times out or that the stream could not answer is over: the
         finalize ends, and a late answer is a plain final of the next turn."""
-        context = self._finalize_context or {}
-        if str(context.get("session_id")) in self._ended_sessions:
-            # That session's stream is gone: nothing of it is left to commit.
-            return False
         self._commit_task = asyncio.create_task(client.commit())
         try:
             await self._commit_task
