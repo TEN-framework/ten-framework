@@ -129,7 +129,8 @@ class Reson8Config(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
     def api_key(self) -> str:
-        return str(self.params.get("api_key") or "").strip()
+        params = self.params if isinstance(self.params, dict) else {}
+        return str(params.get("api_key") or "").strip()
 
     def build(self) -> Session:
         params = self.params if isinstance(self.params, dict) else {}
