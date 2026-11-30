@@ -279,11 +279,11 @@ TYPECAST_PROPERTY = {
 }
 
 
-def make_wav(pcm: bytes, rate=32000, extra_chunk=False) -> bytes:
+def make_wav(pcm: bytes, rate=32000, extra_chunk=False, width=2) -> bytes:
     out = io.BytesIO()
     with wave.open(out, "wb") as wav:
         wav.setnchannels(1)
-        wav.setsampwidth(2)
+        wav.setsampwidth(width)
         wav.setframerate(rate)
         wav.writeframes(pcm)
     data = out.getvalue()
@@ -297,11 +297,11 @@ def make_wav(pcm: bytes, rate=32000, extra_chunk=False) -> bytes:
 
 
 def make_timestamps_response(
-    pcm: bytes, words, rate=32000, extra_chunk=False
+    pcm: bytes, words, rate=32000, extra_chunk=False, width=2
 ) -> TTSWithTimestampsResponse:
     return TTSWithTimestampsResponse(
         audio=base64.b64encode(
-            make_wav(pcm, rate=rate, extra_chunk=extra_chunk)
+            make_wav(pcm, rate=rate, extra_chunk=extra_chunk, width=width)
         ).decode(),
         audio_format="wav",
         audio_duration=len(pcm) / 64000,
@@ -459,9 +459,33 @@ def test_enable_words_reads_wav_with_extra_header_chunks():
     assert len(tester.text_results) == 1
 
 
-def test_enable_words_refuses_audio_at_another_rate():
+def test_enable_words_converts_44k_audio_to_the_stream_rate():
+    # The timestamps endpoint returns 44.1 kHz; one second of it must play as
+    # one second at 32 kHz, and the next segment's words start after it.
+    one_second_44k = b"\x10\x00" * 44100
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(
+                one_second_44k, [("hello", 0.0, 0.4)], rate=44100
+            ),
+            make_timestamps_response(
+                b"\x10\x00" * 3200, [("world.", 0.0, 0.1)], rate=32000
+            ),
+        ]
+    )
+    tester = TypecastWordsTester([("hello", False), ("world.", True)])
+
+    run_words_tester(tester, mock_client)
+
+    audio = b"".join(tester.received_audio_chunks)
+    assert abs(len(audio) - 2 * (32000 + 3200)) <= 8
+    assert tester.text_results[1]["words"][1]["word"] == "world."
+    assert tester.text_results[1]["words"][1]["start_ms"] == 1000
+
+
+def test_enable_words_refuses_audio_that_is_not_16_bit():
     pcm = bytes(range(256)) * 4
-    response = make_timestamps_response(pcm, [("hello", 0.0, 0.01)], rate=24000)
+    response = make_timestamps_response(pcm, [("hello", 0.0, 0.01)], width=1)
     tester = TypecastWordsTester([("hello", True)])
 
     run_words_tester(tester, make_mock_sdk([response]))

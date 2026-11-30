@@ -3,6 +3,7 @@
 # Licensed under the Apache License, Version 2.0.
 # See the LICENSE file for more information.
 #
+import audioop  # pylint: disable=deprecated-module
 import io
 import wave
 from typing import Any, AsyncIterator, Awaitable, Callable, Tuple
@@ -27,24 +28,31 @@ WordsCallback = Callable[[str, list[TTSWord]], Awaitable[None]]
 def wav_to_pcm(audio: bytes) -> bytes:
     """PCM16 mono at the stream's rate, from a complete WAV file.
 
-    A whole file is parsed rather than skipping a fixed header, so extra
-    header chunks are handled and a different rate is refused rather than
-    played at the wrong speed.
+    The timestamps endpoint returns 44.1 kHz while the stream is 32 kHz, so
+    the file's own format is read and converted; extra header chunks are
+    handled. Audio that is not 16-bit is refused rather than played wrongly.
     """
     with wave.open(io.BytesIO(audio)) as wav:
         rate = wav.getframerate()
         channels = wav.getnchannels()
         width = wav.getsampwidth()
-        if (rate, channels, width) != (
-            TYPECAST_STREAM_SAMPLE_RATE,
-            NUMBER_OF_CHANNELS,
+        pcm = wav.readframes(wav.getnframes())
+    if width != BYTES_PER_SAMPLE or channels not in (1, 2):
+        raise ValueError(
+            f"unexpected Typecast audio: {channels} channel(s), {width * 8}-bit"
+        )
+    if channels == 2:
+        pcm = audioop.tomono(pcm, BYTES_PER_SAMPLE, 0.5, 0.5)
+    if rate != TYPECAST_STREAM_SAMPLE_RATE:
+        pcm, _ = audioop.ratecv(
+            pcm,
             BYTES_PER_SAMPLE,
-        ):
-            raise ValueError(
-                f"unexpected Typecast audio: {rate} Hz, {channels} channel(s), "
-                f"{width * 8}-bit"
-            )
-        return wav.readframes(wav.getnframes())
+            NUMBER_OF_CHANNELS,
+            rate,
+            TYPECAST_STREAM_SAMPLE_RATE,
+            None,
+        )
+    return pcm
 
 
 def pcm_duration_ms(pcm: bytes) -> int:
