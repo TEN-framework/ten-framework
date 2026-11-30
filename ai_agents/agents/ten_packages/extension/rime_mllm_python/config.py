@@ -54,7 +54,7 @@ class RimeRealtimeConfig(BaseModel):
     voice: str = "aurora"
     prompt: str = ""
     # Prism settings passed on by name: speed, truncation, turn_detection.
-    params: dict[str, Any] = Field(default_factory=dict)
+    params: dict[str, Any] = {}  # pydantic copies it per instance
     # Bounds the WebSocket upgrade and the first session.update of each
     # connection.
     startup_timeout: float = Field(default=10.0, gt=0, le=120)
