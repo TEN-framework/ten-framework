@@ -31,6 +31,8 @@ class MockPrism:
         self.kept_text: str | None = None
         # Event types answered by nothing: the test answers them itself.
         self.manual: set[str] = set()
+        # How many connections, from the next, upgrade and then say nothing.
+        self.silent = 0
         self.connections = 0
         self.open_connections = 0
         self._ws: web.WebSocketResponse | None = None
@@ -75,9 +77,12 @@ class MockPrism:
         self._ws = ws
         self.open_connections += 1
         session = f"sess_{self.connections}"
-        await ws.send_json(
-            {"type": "session.created", "session": {"id": session}}
-        )
+        if self.silent:
+            self.silent -= 1
+        else:
+            await ws.send_json(
+                {"type": "session.created", "session": {"id": session}}
+            )
         try:
             async for frame in ws:
                 if frame.type == WSMsgType.TEXT:

@@ -326,6 +326,9 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         self._connection = connection
         self.ten_env.log_info(f"Rime connecting: request_id={request_id}")
         await connection.connect()
+        # Bounded from the upgrade: a socket that then says nothing is lost
+        # too.
+        self._spawn(self._watch_setup(self._generation))
         async for event in connection.events():
             if handler := self._handlers.get(event["type"]):
                 await handler(event)
@@ -369,8 +372,14 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         """Text that never started a reply is sent again on the next
         connection."""
         for request in reversed(list(self._requests.values())):
+            if request.stale:
+                # It was never to speak; a new conversation does not ask.
+                continue
             if request.purpose in REQUEUED:
                 self._queue.appendleft(request)
+            elif request.purpose == "recovery":
+                # Prism never took it, so the next connection asks again.
+                self._recover = True
         self._requests.clear()
         self._awaiting = None
         self._prism_idle = False
@@ -425,7 +434,6 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
 
     async def _on_session_created(self, _: dict[str, Any]) -> None:
         self._setup_id = self._next_id("setup")
-        self._spawn(self._watch_setup(self._generation))
         sent = await self._send(
             {
                 "type": "session.update",
@@ -480,7 +488,8 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
             await connection.close()
 
     async def _watch_setup(self, generation: int) -> None:
-        """Prism answers the first update quickly, or the session is lost."""
+        """Prism sets the session up soon after the upgrade, or the session
+        is lost."""
         await asyncio.sleep(self.config.startup_timeout)
         connection = self._connection
         if generation != self._generation or self._ready:
@@ -649,6 +658,12 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         self._recover = False
         busy = self._in_flight() and self._interruptible()
         self._drop_stale_requests()
+        for request in self._requests.values():
+            # A nudge Prism has not started yet must not speak over the
+            # caller. A tool round's requests (continuation, result report)
+            # are kept: the round ends only when they answer.
+            proactive = request.cause == "proactive" and not request.round_id
+            request.stale = request.stale or proactive
         turn = self._open_turn(caller=True)
         self._turns.bind(item_id, turn.id)
         self._ledger.bind(f"user:{item_id}", item_id)
@@ -1183,11 +1198,11 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
     async def _run_tool(
         self, tool_round: ToolRound, call: ToolCall, generation: int
     ) -> None:
+        output = "" if tool_round.cancelled else await self._execute_tool(call)
         if tool_round.cancelled:
-            # The reply that asked was already stopped; Prism's round ends.
+            # The reply that asked was stopped, maybe while this call ran:
+            # Prism's round ends, and a late result is neither sent nor kept.
             output = json.dumps({"error": "cancelled"})
-        else:
-            output = await self._execute_tool(call)
         if generation != self._generation or self._stopped:
             return
         if len(output.encode()) > TOOL_RESULT_LIMIT_BYTES:

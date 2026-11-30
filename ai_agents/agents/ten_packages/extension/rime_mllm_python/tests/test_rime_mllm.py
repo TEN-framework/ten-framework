@@ -622,6 +622,57 @@ def test_a_reply_asked_for_before_a_flush_never_speaks():
     assert session.captions() == []
 
 
+@pytest.mark.parametrize("assistant", [False, True], ids=["greeting", "speak"])
+def test_caller_speech_stops_speech_prism_had_not_started(assistant):
+    async def talk(session, server):
+        if assistant:
+            await session.text("assistant", "Your table is booked.")
+        else:
+            await session.send("mllm_client_request_create_response", {})
+        await server.until(lambda: server.requests("proactive"))
+        request = server.requests("proactive")[0]["event_id"]
+        await server.say(
+            {"type": "input_audio_buffer.speech_started", "item_id": "u1"}
+        )
+        await server.say(
+            *reply("r1", "Your table is booked.", 0.05, request=request)
+        )
+        await server.until(lambda: server.of_type("response.cancel"))
+        await asyncio.sleep(0.1)
+
+    session, server = run(talk)
+    [cancel] = server.of_type("response.cancel")
+    assert cancel["response_id"] == "r1"
+    assert session.audio_bytes == 0
+    assert session.captions() == []
+
+
+def test_speech_the_caller_spoke_over_is_not_asked_for_after_a_reconnect(
+    monkeypatch,
+):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        await session.text("assistant", "Your table is booked.")
+        await server.until(lambda: server.requests("proactive"))
+        await server.say(
+            {"type": "input_audio_buffer.speech_started", "item_id": "u1"}
+        )
+        await asyncio.sleep(0.05)
+        await server.drop()
+        await server.until(lambda: len(server.requests("proactive")) == 2)
+        request = server.requests("proactive")[1]["event_id"]
+        await server.say(*reply("r2", "Sorry, go on.", 0, request=request))
+        await server.say({"type": "prism.typed_input.ready"})
+        await asyncio.sleep(0.1)
+
+    _, server = run(talk)
+    first, again = server.requests("proactive")
+    assert "word for word" in first["response"]["prism_instruction"]
+    assert again["_session"] == "sess_2"
+    assert "Continue" in again["response"]["prism_instruction"]
+
+
 def test_with_interruption_off_the_caller_does_not_stop_a_reply():
     async def talk(session, server):
         await asked(session, server)
@@ -860,6 +911,46 @@ def test_caller_speech_during_a_tool_wait_ends_the_round():
     assert session.captions()[-1] == ("One moment.", True, 1, True)
 
 
+def test_a_tool_cancelled_while_it_runs_keeps_no_late_result(monkeypatch):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        release = asyncio.Event()
+        session.run_tool = weather(release=release)
+        await with_tool(session, server)
+        await server.say(
+            *answered("One moment.", 0.05, calls=[("c1", "get_weather")])
+        )
+        await server.until(lambda: server.of_type("prism.playback.drained"))
+        await server.say(
+            {"type": "input_audio_buffer.speech_started", "item_id": "u2"}
+        )
+        await session.until(lambda: session.of("mllm_server_interrupted"))
+        release.set()
+        await server.until(lambda: server.of_type("conversation.item.create"))
+        await server.drop()
+        await server.until(
+            lambda: [
+                e
+                for e in server.of_type("conversation.item.create")
+                if e["_session"] == "sess_2"
+                and e["item"]["type"] == "function_call_output"
+            ]
+        )
+
+    session, server = run(talk)
+    assert len(session.of("mllm_server_function_call")) == 1
+    outputs = [
+        (e["_session"], json.loads(e["item"]["output"]))
+        for e in server.of_type("conversation.item.create")
+        if e["item"]["type"] == "function_call_output"
+    ]
+    assert outputs == [
+        ("sess_1", {"error": "cancelled"}),
+        ("sess_2", {"error": "cancelled"}),
+    ]
+
+
 def test_a_call_from_a_reply_already_stopped_is_answered_not_run():
     async def talk(session, server):
         session.run_tool = weather()
@@ -936,6 +1027,38 @@ def test_a_result_prism_stopped_waiting_for_is_reported_on_its_turn():
     assert server.requests("tool_continuation") == []
     assert {c[2] for c in session.captions()} == {1}
     assert [c[1] for c in session.captions()].count(True) == 1
+
+
+def test_caller_speech_leaves_a_tool_result_report_to_finish_its_round():
+    async def talk(session, server):
+        session.run_tool = weather()
+        await with_tool(session, server)
+        await server.say(
+            *answered("One moment.", 0.05, calls=[("c1", "get_weather")])
+        )
+        await server.until(lambda: server.of_type("prism.playback.drained"))
+        await server.say(
+            refused(
+                None,
+                "tool_result_timeout",
+                "tool_roundtrip",
+                owner={"response_id": "r1"},
+            ),
+            {"type": "prism.typed_input.ready"},
+        )
+        await server.until(lambda: server.requests("proactive"))
+        request = server.requests("proactive")[0]["event_id"]
+        await server.say(
+            {"type": "input_audio_buffer.speech_started", "item_id": "u2"}
+        )
+        await server.say(*reply("r2", "It is 19.", 0.05, request=request))
+        await session.until(lambda: session.captions()[-1][1])
+
+    session, server = run(
+        talk, params={"turn_detection": {"interrupt_response": False}}
+    )
+    assert server.of_type("response.cancel") == []
+    assert session.captions()[-1] == ("One moment. It is 19.", True, 1, False)
 
 
 def test_tools_registered_later_are_added_to_the_session():
@@ -1165,6 +1288,51 @@ def test_the_caller_is_answered_after_a_reconnect_that_failed_first(
     assert "Continue" in nudge["response"]["prism_instruction"]
 
 
+async def recovering(session: Session, server: MockPrism) -> str:
+    """A reply cut off by a lost connection; the new one asks to go on."""
+    await asked(session, server)
+    await server.say(*answered("Once upon a time.", 1, end=False))
+    await session.until(lambda: session.audio_bytes)
+    await server.drop()
+    await server.until(lambda: server.requests("proactive"), 1.5)
+    return server.requests("proactive")[0]["event_id"]
+
+
+def test_a_recovery_prism_never_took_is_asked_for_again(monkeypatch):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        await recovering(session, server)
+        await server.drop()
+        await server.until(lambda: len(server.requests("proactive")) == 2, 1.5)
+
+    _, server = run(talk)
+    first, second = server.requests("proactive")
+    assert (first["_session"], second["_session"]) == ("sess_2", "sess_3")
+    assert "Continue" in second["response"]["prism_instruction"]
+
+
+def test_caller_speech_stops_a_recovery_prism_had_not_started(monkeypatch):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        request = await recovering(session, server)
+        sent = session.audio_bytes
+        await server.say(
+            {"type": "input_audio_buffer.speech_started", "item_id": "u2"}
+        )
+        await server.say(
+            *reply("r2", "Once upon a time.", 0.1, request=request)
+        )
+        await server.until(lambda: server.of_type("response.cancel"))
+        await asyncio.sleep(0.1)
+        assert session.audio_bytes == sent
+
+    _, server = run(talk)
+    [cancel] = server.of_type("response.cancel")
+    assert cancel["response_id"] == "r2"
+
+
 def test_a_session_prism_never_sets_up_is_replaced(monkeypatch):
     monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
 
@@ -1174,6 +1342,22 @@ def test_a_session_prism_never_sets_up_is_replaced(monkeypatch):
 
     session, _ = run(talk, startup_timeout=0.1)
     assert "setup_timeout" in session.errors()
+
+
+def test_a_session_that_upgrades_and_says_nothing_is_replaced(monkeypatch):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        await session.text("user", "Hi.")
+        await server.until(lambda: server.requests("user_text"))
+
+    session, server = run(
+        talk, startup_timeout=0.2, setup=lambda s: setattr(s, "silent", 1)
+    )
+    assert server.connections == 2
+    assert session.errors() == ["setup_timeout"]
+    [typed] = server.requests("user_text")
+    assert typed["_session"] == "sess_2"
 
 
 def test_a_setup_that_cannot_be_sent_ends_the_session(monkeypatch):

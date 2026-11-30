@@ -111,8 +111,14 @@ class Request:
     round_id: str = ""
     text: str = ""
     event_id: str = ""
-    # Sent before a flush: its reply, when it starts, is cancelled.
+    # Overtaken by a flush or by caller speech: its reply, when it starts,
+    # is cancelled.
     stale: bool = False
+
+    @property
+    def cause(self) -> str:
+        metadata = self.response.get("metadata") or {}
+        return str(metadata.get("prism_cause") or "")
 
 
 def heard_prefix(text: str, heard_ms: int, received_ms: int) -> str:
