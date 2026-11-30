@@ -3139,7 +3139,7 @@ async def test_behind_covered_ms_a_segment_across_a_span_edge_is_kept_whole():
 
 
 @pytest.mark.asyncio
-async def test_codex_eviction_without_deltas_reports_the_lost_hole():
+async def test_eviction_without_deltas_reports_the_lost_hole():
     # No delta at all; the log drops 1000-1600 while covered_ms is 1000 and
     # a final lies at 1500-1800. The hole is lost, not silence.
     session = stub_session(StubSocket(), log_cap_ms=1_400)
@@ -3173,7 +3173,7 @@ async def test_codex_eviction_without_deltas_reports_the_lost_hole():
 
 
 @pytest.mark.asyncio
-async def test_codex_switch_to_a_session_without_covered_ms_is_flagged():
+async def test_switch_to_a_session_without_covered_ms_is_flagged():
     # covered_ms 950 behind "go now" (950-1800); a plain restart re-delivers
     # "go now" with jitter (950-1900), then a new "I" (1810-1890). Both are
     # kept, and the stretch is reported: never a silent loss.
@@ -3213,7 +3213,7 @@ async def test_codex_switch_to_a_session_without_covered_ms_is_flagged():
 
 
 @pytest.mark.asyncio
-async def test_codex_new_word_across_a_span_start_behind_covered_ms_is_kept():
+async def test_new_word_across_a_span_start_behind_covered_ms_is_kept():
     # A new "go" at 1180-1520 overlaps the start of the delivered "go now"
     # (1500-1800) a little: kept, inside the reported stretch.
     session = await _covered_hole_session()
@@ -3233,7 +3233,7 @@ async def test_codex_new_word_across_a_span_start_behind_covered_ms_is_kept():
 
 
 @pytest.mark.asyncio
-async def test_codex_jittered_repeat_in_a_hole_is_flagged():
+async def test_jittered_repeat_in_a_hole_is_flagged():
     # "no" was delivered at 1050-1150 behind covered_ms 1000; replayed with
     # jitter at 950-1050 it lands in no delivered span and is kept, inside
     # the reported stretch 1000-1150.

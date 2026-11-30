@@ -48,7 +48,7 @@ MAX_BUFFER_BYTES = 10 * 1024 * 1024
 _SAFE_FIELD = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 # Route fields reported, and the shape their values must have: lowercase
 # words of up to 12 letters or digits joined by - _ . or /, such as deepgram,
-# nova-3, gpt-4o-transcribe or us-east-1. Keys, mixed case and long runs, the
+# nova-3, whisper-large-v3 or us-east-1. Keys, mixed case and long runs, the
 # shapes of API keys and tokens, are replaced by ROUTE_PLACEHOLDER.
 _ROUTE_KEYS = ("provider", "model", "region", "attempt_id")
 _ROUTE_VALUE = re.compile(r"[a-z0-9]{1,12}(?:[-_./][a-z0-9]{1,12}){0,5}")
