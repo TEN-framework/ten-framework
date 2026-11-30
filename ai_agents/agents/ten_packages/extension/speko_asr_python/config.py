@@ -36,6 +36,9 @@ class SpekoASRConfig(BaseModel):
     # 0 retries a lost connection until stop; N > 0 latches a fatal
     # retry_exhausted after N failed reconnect attempts.
     max_reconnect_attempts: int = Field(default=0, ge=0)
+    # Continue a dropped stream in a new Router session that replays the
+    # recent audio, instead of starting over and losing the outage's audio.
+    continuation: bool = True
 
     @field_validator("sample_rate")
     @classmethod
@@ -75,6 +78,7 @@ class SpekoASRConfig(BaseModel):
             "finalize_timeout_sec",
             "buffer_duration_ms",
             "max_reconnect_attempts",
+            "continuation",
         ):
             if name in values:
                 setattr(self, name, values.pop(name))

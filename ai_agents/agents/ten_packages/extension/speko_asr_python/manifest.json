@@ -53,7 +53,8 @@
             "ready_timeout_sec": {"type": "float64"},
             "finalize_timeout_sec": {"type": "float64"},
             "buffer_duration_ms": {"type": "int32"},
-            "max_reconnect_attempts": {"type": "int32"}
+            "max_reconnect_attempts": {"type": "int32"},
+            "continuation": {"type": "bool"}
           }
         }
       }
