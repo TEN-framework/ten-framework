@@ -1274,6 +1274,55 @@ async def test_a_final_covering_audio_in_flight_is_not_repeated_after_a_drop(
 
 
 @pytest.mark.asyncio
+async def test_a_final_covering_a_failed_write_is_not_repeated_after_the_drop(
+    monkeypatch,
+):
+    from websockets.asyncio.client import ClientConnection
+    from websockets.exceptions import ConnectionClosedError
+
+    original = ClientConnection.send
+    writes = []
+
+    async def failing_send(self, message, *args, **kwargs):
+        await original(self, message, *args, **kwargs)
+        if isinstance(message, bytes):
+            writes.append(len(message))
+            if len(writes) == 2:
+                # On the wire, yet the write fails before its final arrives.
+                raise ConnectionClosedError(None, None)
+
+    monkeypatch.setattr(ClientConnection, "send", failing_send)
+    fake = FakeRelay(
+        final_every=1,
+        timed=False,
+        drop=lambda conn, event, info: conn == 0
+        and event == "final"
+        and info == 2,
+    )
+    async with relay(fake) as origin:
+        ext, events = extension(origin)
+        ext.RECONNECT_DELAYS = (0.05,)
+        await ext.start_connection()
+        await ext.send_audio(frame(block(1)), "s")
+        await asyncio.sleep(0.2)
+        await ext.send_audio(frame(block(2)), "s")
+        await asyncio.sleep(0.3)
+        # Nothing is left to replay; the next audio continues the stream.
+        await ext.send_audio(frame(block(3)), "s")
+        await wait_until(lambda: len(fake.dials) == 2 and ext.is_connected())
+        await asyncio.sleep(0.5)
+        await ext.stop_connection()
+    # The final covered w2 although its write failed: the replay starts
+    # after it, and w2 is final once.
+    assert (
+        json.loads(fake.dials[1].configure)["continuation"]["audio_offset_ms"]
+        == 2 * BLOCK_MS
+    )
+    finals = [r["text"] for r in payloads(events, "asr_result") if r["final"]]
+    assert finals.count("w2") == 1, finals
+
+
+@pytest.mark.asyncio
 async def test_a_late_finalize_of_a_never_commits_bs_stream():
     fake = FakeRelay(final_every=1000)
     async with relay(fake) as origin:

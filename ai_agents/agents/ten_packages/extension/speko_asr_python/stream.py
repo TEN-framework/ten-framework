@@ -214,7 +214,8 @@ class ContinuingStream:
           completed writes, so a drop then would replay audio the final
           already closed and report a seam over words already emitted. The
           provider got that audio: it counts as delivered, up to the end of
-          the write in flight.
+          the write in flight, or of the write that failed on that socket
+          (the final can be read after the failure).
         - A final that answers a commit whose audio partly fell out of the
           log is held back whole by the session. Its words are past the lost
           span (reported as a session.gap) and are the transcript: the
