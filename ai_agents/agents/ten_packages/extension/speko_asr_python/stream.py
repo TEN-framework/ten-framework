@@ -188,6 +188,7 @@ class ContinuingStream:
         self._on_event = on_event
         self._on_end = on_end
         self._reader: asyncio.Task[None] | None = None
+        self._wrap_finals()
 
     def start(self) -> None:
         self._reader = asyncio.create_task(self._read())
@@ -203,6 +204,60 @@ class ContinuingStream:
     @property
     def commit_ids(self) -> bool:
         return self.session.commit_ids
+
+    def _wrap_finals(self) -> None:
+        """The only change to the vendored session's behaviour: two steps
+        before it reads a final, both on its own state.
+
+        - covered_ms may pass the last completed write while the next write
+          is still on the wire. The session caps its replay point at
+          completed writes, so a drop then would replay audio the final
+          already closed and report a seam over words already emitted. The
+          provider got that audio: it counts as delivered, up to the end of
+          the write in flight.
+        - A final that answers a commit whose audio partly fell out of the
+          log is held back whole by the session. Its words are past the lost
+          span (reported as a session.gap) and are the transcript: the
+          commit still fails, and the final goes on without its id.
+        """
+        session = self.session
+        on_final = session._on_final  # pylint: disable=protected-access
+
+        def wrapped(data: dict[str, Any]) -> list[Any]:
+            self._acknowledge_in_flight(data)
+            return self._unfail(data) + on_final(data)
+
+        session._on_final = wrapped  # pylint: disable=protected-access
+
+    # pylint: disable=protected-access
+    def _acknowledge_in_flight(self, data: dict[str, Any]) -> None:
+        session = self.session
+        covered = data.get("covered_ms")
+        writing = getattr(session._ws, "writing", 0)
+        if not (
+            session._confirmed
+            and writing
+            and type(covered) is int
+            and covered >= 0
+        ):
+            return
+        reach = min(session._position(covered), session._delivered + writing)
+        session._delivered = max(session._delivered, reach)
+
+    def _unfail(self, data: dict[str, Any]) -> list[Any]:
+        session = self.session
+        commit_id = data.get("commit_id")
+        if not isinstance(commit_id, str) or commit_id not in session._failing:
+            return []
+        session._failing.discard(commit_id)
+        commit = session._pending.get(commit_id)
+        if commit is None:
+            return []
+        session._log = [entry for entry in session._log if entry is not commit]
+        del data["commit_id"]
+        return session._fail_commits([commit], "audio_fell_out_of_log")
+
+    # pylint: enable=protected-access
 
     def _observe(self) -> None:
         session = self.session

@@ -1260,10 +1260,17 @@ async def test_a_final_covering_audio_in_flight_is_not_repeated_after_a_drop(
         await wait_until(lambda: len(fake.dials) == 2 and ext.is_connected())
         await asyncio.sleep(0.5)
         await ext.stop_connection()
-    # The replay starts at the last completed write (the vendored module's
-    # rule), and its repeat of w2 is dropped: w2 is final exactly once.
+    # The final covered w2 while its write was on the wire: the replay starts
+    # after it, so w2 is neither re-sent nor reported again, and the seam is
+    # exact (no gap).
+    assert (
+        json.loads(fake.dials[1].configure)["continuation"]["audio_offset_ms"]
+        == 2 * BLOCK_MS
+    )
     results = [(r["text"], r["final"]) for r in payloads(events, "asr_result")]
     assert results.count(("w2", True)) == 1, results
+    assert results.count(("w2", False)) == 1, results
+    assert not gap_errors(events)
 
 
 @pytest.mark.asyncio

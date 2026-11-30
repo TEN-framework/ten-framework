@@ -65,9 +65,16 @@ class ClientWebSocketResponse:
         # Set when the peer ended the socket with a complete close handshake
         # (ConnectionClosedOK) before this side closed it or failed a write.
         self.clean_close = False
+        # Bytes of the audio write on the wire, 0 between writes: a final may
+        # cover them before the write returns (see stream.py).
+        self.writing = 0
 
     async def send_bytes(self, data: bytes) -> None:
-        await self._send(data)
+        self.writing = len(data)
+        try:
+            await self._send(data)
+        finally:
+            self.writing = 0
 
     async def _send(self, data: bytes) -> None:
         try:

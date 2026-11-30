@@ -133,6 +133,9 @@ class _Session:
     def __init__(self) -> None:
         self.stream: ContinuingStream | None = None
 
+    def _on_final(self, data):
+        return []
+
     async def commit_audio(self) -> str:
         assert self.stream is not None
         await self.stream._handle(
@@ -176,3 +179,59 @@ async def test_a_commit_completes_only_after_its_final_is_handled():
     release.set()
     await asyncio.wait_for(task, 1)
     assert order == ["final handled", "commit done"]
+
+
+@pytest.mark.asyncio
+async def test_a_final_answering_a_failed_commit_still_reports_its_words():
+    from test_continuation import block, ms, resume, stub_session, StubSocket
+    from speko_asr_python.continuation import _Audio
+
+    # The first 2 s fell out of the log during an outage; the commit after
+    # the replay lost the start of its audio, so it fails. Its final's words
+    # are past the lost span: they are still the transcript.
+    session = stub_session(StubSocket())
+    stream = ContinuingStream(
+        session, sample_rate=16_000, channels=1, on_event=None, on_end=None
+    )
+    session._log = [_Audio(ms(2_000), block(1) * 20)]
+    session._appended = ms(4_000)
+    await resume(session, 2_000)
+    await session.send_audio(block(3) * 10)
+    commit_id = await session.commit_audio()
+    await asyncio.sleep(0.3)
+    answered = session._on_final(
+        {
+            "text": "the rest",
+            "commit_id": commit_id,
+            "covered_ms": 4_900,
+            "segments": [
+                {"text": "the rest", "start_ms": 4_100, "end_ms": 4_900}
+            ],
+        }
+    )
+    assert [event.data.get("commit_failed") for event in answered] == [
+        "audio_fell_out_of_log",
+        None,
+    ]
+    assert answered[1].data["text"] == "the rest"
+    assert "commit_id" not in answered[1].data
+    assert stream.ledger is not None
+    await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_covered_ms_over_a_write_in_flight_moves_the_replay_point():
+    from test_continuation import block, ms, stub_session, StubSocket
+
+    session = stub_session(StubSocket())
+    ContinuingStream(
+        session, sample_rate=16_000, channels=1, on_event=None, on_end=None
+    )
+    session._confirmed = True
+    session._delivered = ms(100)
+    session._appended = ms(200)
+    # The second 100 ms is on the wire when its final arrives.
+    session._ws.writing = ms(100)
+    session._on_final({"text": "w2", "covered_ms": 200})
+    assert session._trim == ms(200)
+    await session.aclose()

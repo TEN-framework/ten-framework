@@ -51,6 +51,9 @@ BLOCK = 3_200  # 100 ms of 16 kHz mono PCM
 BLOCK_MS = 100
 MARK = "SECRETMARK"
 MAX_ATTEMPTS = 4
+# A short replay log, so outages overflow it (audio goes in faster than
+# realtime here).
+LOG_CAP_MS = 1_000
 EXAMPLES = int(os.environ.get("SPEKO_PROPERTY_EXAMPLES", "40"))
 
 
@@ -298,7 +301,9 @@ async def run_schedule(schedule: list[Step], stop_early: bool = False) -> None:
     patch.setattr(
         client_module,
         "Limits",
-        lambda **kwargs: Limits(**{**kwargs, "replay_speed": 50.0}),
+        lambda **kwargs: Limits(
+            **{**kwargs, "replay_speed": 50.0, "log_cap_ms": LOG_CAP_MS}
+        ),
     )
     try:
         async with serve(relay.handle, "127.0.0.1", 0) as server:
@@ -480,11 +485,25 @@ async def _drive(relay, faults, origin, schedule, stop_early) -> None:
     assert "asr_result" not in late and "error" not in late, late
 
     # Every word at most once, in order, at its place, under its session.
+    for result in emitted():
+        # A final's text is its timed words: none goes out untimed.
+        assert result["text"].split() == [
+            w["word"] for w in result["words"]
+        ], result
     words = [
         (int(word["word"][1:]), word, result)
         for result in emitted()
         for word in result["words"]
     ]
+    # No interim repeats a word already final.
+    final_so_far: set[str] = set()
+    for name, payload in events:
+        if name != "asr_result":
+            continue
+        if payload["final"]:
+            final_so_far.update(payload["text"].split())
+        else:
+            assert not final_so_far & set(payload["text"].split()), payload
     numbers = [number for number, _, _ in words]
     assert numbers == sorted(set(numbers)), numbers
     for number, word, result in words:

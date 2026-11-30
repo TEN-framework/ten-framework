@@ -103,6 +103,13 @@ the plain reconnect behaviour.
   finalized and lost, and the commits waiting for an answer. The extension
   only maps the ledger onto TEN's timeline, result ids, `actual_send` and
   `session_gap` errors.
+- `stream.py` also adds two steps before the vendored session reads a final.
+  A `covered_ms` past the last completed write counts the write still on the
+  wire as delivered (up to its end), so a drop then replays from
+  `covered_ms` instead of repeating words. A final that answers a commit
+  whose audio partly fell out of the replay log still reports its words: the
+  commit fails (`audio_fell_out_of_log`), and the final goes on without its
+  id.
 - TEN sees no disconnect during a continuation. A drop that is not a clean
   close sends one non-fatal `error` with the cause as `vendor_info.code`.
 - A non-fatal `error` with `vendor_info.code` `session_gap` gives a span of
