@@ -67,13 +67,14 @@ class YatingASRExtension(AsyncASRBaseExtension):
         self._audio_queue_drained = asyncio.Event()
         self._audio_queue_drained.set()
         self._pending_audio = bytearray()
+        self._pending_session_id: str | None = None
         self._buffered_session: str | None = None
         self._sent_audio_bytes = 0
         self._dropped_audio_bytes = 0
         self._connection_origin_ms = 0
         self._final_cursor_ms = 0
 
-        self._turn_audio_bytes = 0
+        self._turn_saw_result = False
         self._turn_saw_final = False
         self._last_partial_text = ""
         self._last_final_key: tuple[Any, ...] | None = None
@@ -195,7 +196,11 @@ class YatingASRExtension(AsyncASRBaseExtension):
                 self._connection_swapping = False
             else:
                 try:
+                    # Resolve the session that will be replayed before sending
+                    # any partial chunk retained from the old connection.
+                    self._requeue_buffered_frames()
                     async with self._io_lock:
+                        self._discard_pending_for_session(self.session_id)
                         await self._flush_pending_locked(
                             include_remainder=False
                         )
@@ -204,9 +209,6 @@ class YatingASRExtension(AsyncASRBaseExtension):
                     await self._drop_active_locked()
                     self._connection_swapping = False
                 else:
-                    # Buffered frames predate frames still waiting in the base
-                    # queue. Restore that order before exposing CONNECTED.
-                    self._requeue_buffered_frames()
                     self._reconnect_attempt = 0
                     await self.on_connected()
                     self._connection_swapping = False
@@ -329,6 +331,8 @@ class YatingASRExtension(AsyncASRBaseExtension):
             frame_session = self._frame_session_id(audio_frame)
             if frame_session is None:
                 frame_session = self._buffered_session or self.session_id
+            async with self._io_lock:
+                self._discard_pending_for_session(frame_session)
             if (
                 not self.buffered_frames.empty()
                 and frame_session != self._buffered_session
@@ -354,7 +358,8 @@ class YatingASRExtension(AsyncASRBaseExtension):
     async def send_audio(
         self, frame: AudioFrame, session_id: str | None
     ) -> bool:
-        del session_id
+        if session_id is not None:
+            session_id = str(session_id)
         epoch = self._connection_epoch
         error: YatingClientError | None = None
         frame_buffer = frame.lock_buf()
@@ -363,9 +368,14 @@ class YatingASRExtension(AsyncASRBaseExtension):
             async with self._io_lock:
                 if not self.is_connected() or epoch != self._connection_epoch:
                     return False
+                self._discard_pending_for_session(session_id)
+                if not self._pending_audio:
+                    self._pending_session_id = session_id
                 self._pending_audio.extend(audio)
-                await self._flush_pending_locked(include_remainder=False)
-                return epoch == self._connection_epoch
+                sent_bytes = await self._flush_pending_locked(
+                    include_remainder=False
+                )
+                return sent_bytes > 0 and epoch == self._connection_epoch
         except Exception as caught:
             error = client_error(caught)
         finally:
@@ -374,7 +384,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
             await self._lose_connection(error, epoch)
         return False
 
-    async def _flush_pending_locked(self, *, include_remainder: bool) -> None:
+    async def _flush_pending_locked(self, *, include_remainder: bool) -> int:
         config = self.config
         client = self.client
         if config is None or client is None or not client.is_ready:
@@ -384,6 +394,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
                 retryable=True,
             )
         chunk_size = config.chunk_size_bytes
+        sent_bytes = 0
         while len(self._pending_audio) >= chunk_size or (
             include_remainder and self._pending_audio
         ):
@@ -392,11 +403,14 @@ class YatingASRExtension(AsyncASRBaseExtension):
             await client.send_bytes(payload)
             del self._pending_audio[:size]
             self._record_sent_audio(size)
+            sent_bytes += size
+        if not self._pending_audio:
+            self._pending_session_id = None
+        return sent_bytes
 
     def _record_sent_audio(self, size: int) -> None:
         before = self._audio_duration_ms(self._sent_audio_bytes)
         self._sent_audio_bytes += size
-        self._turn_audio_bytes += size
         self.audio_timeline.add_user_audio(
             self._audio_duration_ms(self._sent_audio_bytes) - before
         )
@@ -412,6 +426,13 @@ class YatingASRExtension(AsyncASRBaseExtension):
         if self._pending_audio:
             self._record_dropped_audio(len(self._pending_audio))
             self._pending_audio.clear()
+        self._pending_session_id = None
+
+    def _discard_pending_for_session(self, session_id: str | None) -> None:
+        if session_id is not None:
+            session_id = str(session_id)
+        if self._pending_audio and self._pending_session_id != session_id:
+            self._discard_pending_audio()
 
     def _discard_buffered_frames(self) -> None:
         while not self.buffered_frames.empty():
@@ -421,9 +442,6 @@ class YatingASRExtension(AsyncASRBaseExtension):
         self._buffered_session = None
 
     def _requeue_buffered_frames(self) -> None:
-        if self.buffered_frames.empty():
-            return
-        self._audio_queue_drained.clear()
         replay: list[AudioFrame] = []
         while not self.buffered_frames.empty():
             replay.append(self.buffered_frames.get_nowait())
@@ -439,6 +457,8 @@ class YatingASRExtension(AsyncASRBaseExtension):
                 replay = []
             session = frame_session
             replay.append(frame)
+        if replay:
+            self._audio_queue_drained.clear()
         for frame in replay:
             self.audio_frames_queue.put_nowait(frame)
         if session is not None:
@@ -504,10 +524,10 @@ class YatingASRExtension(AsyncASRBaseExtension):
 
     @override
     async def finalize(self, session_id: str | None) -> None:
-        del session_id
         context = copy.deepcopy(self._finalize_context or self.metadata or {})
         if not isinstance(context, dict):
             context = {}
+        finalize_session_id = context.get("session_id", session_id)
         turn_id = self.uuid
         epoch = self._connection_epoch
         sent_eof = False
@@ -520,17 +540,15 @@ class YatingASRExtension(AsyncASRBaseExtension):
 
         try:
             async with self._io_lock:
+                self._discard_pending_for_session(finalize_session_id)
                 if self.is_connected() and epoch == self._connection_epoch:
                     await self._flush_pending_locked(include_remainder=True)
                     client = self.client
                     assert client is not None
                     await client.send_bytes(b"")
                     sent_eof = True
-            speech_expected = self._turn_audio_bytes > 0
             if sent_eof:
-                acknowledged = await self._wait_for_finalize(
-                    epoch, speech_expected=speech_expected
-                )
+                acknowledged = await self._wait_for_finalize(epoch)
                 if not acknowledged:
                     if self.is_connected():
                         failure = YatingClientError(
@@ -605,7 +623,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
         self.first_audio_time = None
         self.ttfw_sent = False
         self.last_finalize_time = None
-        self._turn_audio_bytes = 0
+        self._turn_saw_result = False
         self._turn_saw_final = False
         self._last_partial_text = ""
         self._last_final_key = None
@@ -619,18 +637,14 @@ class YatingASRExtension(AsyncASRBaseExtension):
         # when the next audio frame arrives instead of consuming a new token
         # for a turn that may never start.
 
-    async def _wait_for_finalize(
-        self, epoch: int, *, speech_expected: bool
-    ) -> bool:
+    async def _wait_for_finalize(self, epoch: int) -> bool:
         assert self.config is not None
         deadline = (
             asyncio.get_running_loop().time()
             + self.config.finalize_timeout_ms / 1000
         )
         while not self.stopped:
-            if self._finalize_saw_eof and (
-                not speech_expected or self._turn_saw_final
-            ):
+            if self._finalize_acknowledged():
                 return True
             if epoch != self._connection_epoch or not self.is_connected():
                 return False
@@ -638,9 +652,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
             if remaining <= 0:
                 return False
             self._finalize_progress.clear()
-            if self._finalize_saw_eof and (
-                not speech_expected or self._turn_saw_final
-            ):
+            if self._finalize_acknowledged():
                 return True
             try:
                 await asyncio.wait_for(
@@ -649,6 +661,11 @@ class YatingASRExtension(AsyncASRBaseExtension):
             except asyncio.TimeoutError:
                 return False
         return False
+
+    def _finalize_acknowledged(self) -> bool:
+        return self._finalize_saw_eof and (
+            not self._turn_saw_result or self._turn_saw_final
+        )
 
     async def _close_finalized_connection(self, epoch: int) -> bool:
         async with self._swap_lock:
@@ -724,6 +741,8 @@ class YatingASRExtension(AsyncASRBaseExtension):
         final: bool,
         epoch: int,
     ) -> None:
+        if self.stopped or epoch != self._connection_epoch:
+            return
         begin_seconds = _number(pipe.get("asr_begin_time"))
         end_seconds = _number(pipe.get("asr_end_time"))
         final_key = (sentence, begin_seconds, end_seconds)
@@ -731,6 +750,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
             return
         if final and final_key == self._last_final_key:
             return
+        self._turn_saw_result = True
 
         origin = self._connection_origin_ms
         start_ms = self._final_cursor_ms

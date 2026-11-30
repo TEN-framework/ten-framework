@@ -32,7 +32,7 @@ Important properties:
 | `params.s3_cus_model_key` | empty | Optional custom language-model key |
 | `params.chunk_size_bytes` | `2000` | Required Yating binary audio chunk size |
 | `params.finalize_timeout_ms` | `15000` | Final-result/EOF wait bound |
-| `params.max_reconnect_attempts` | `2` | Failed-connection retry limit |
+| `params.max_reconnect_attempts` | `0` | Transient retry limit; `0` means unlimited |
 | `params.audio_buffer_byte_limit` | `10485760` | Disconnected-audio memory cap |
 
 `language` is TEN metadata. Yating selects recognition behavior from
@@ -44,11 +44,13 @@ treated as hotword support.
 Each connection performs exactly one token request and consumes that token for
 one WebSocket. Tokens are neither cached nor reused. A TEN `asr_finalize`
 flushes the final partial audio chunk, sends the zero-length binary EOF used by
-Yating's official SDK, waits for the final transcript and `asr_eof`, closes the
-old socket, and emits `asr_finalize_end`. The next audio frame lazily creates a
-new connection with a fresh token; finalize alone does not consume an unused
-token. A bounded timeout prevents callers from hanging, but the extension does
-not invent a final transcript when the vendor returns none.
+Yating's official SDK, waits for `asr_eof` and any non-empty result's final
+transcript, closes the old socket, and emits `asr_finalize_end`. A confirmed EOF
+with no non-empty result completes a silent turn without waiting for a
+transcript. The next audio frame lazily creates a new connection with a fresh
+token; finalize alone does not consume an unused token. A bounded timeout
+prevents callers from hanging, but the extension does not invent a final
+transcript when the vendor returns none.
 
 ## Tests
 

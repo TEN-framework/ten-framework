@@ -167,6 +167,39 @@ class CaptureYatingTransport:
         return YatingASRClient(config, session=session)
 
 
+class _SilentEofWebSocket(_CaptureWebSocket):
+    async def send_bytes(self, payload: bytes) -> None:
+        self.sent.append(payload)
+        if payload == b"":
+            await self.events.put(
+                {
+                    "pipe": {
+                        "asr_state": "utterance_end",
+                        "asr_eof": True,
+                    }
+                }
+            )
+
+
+class _SilentEofSession(_CaptureSession):
+    async def ws_connect(self, url: str, **kwargs):
+        websocket = _SilentEofWebSocket()
+        self.websockets.append((url, kwargs, websocket))
+        return websocket
+
+
+class SilentEofYatingTransport:
+    """Return a confirmed EOF without a transcript for silent PCM."""
+
+    sessions: list[_CaptureSession] = []
+
+    @classmethod
+    def create_client(cls, config):
+        session = _SilentEofSession()
+        cls.sessions.append(session)
+        return YatingASRClient(config, session=session)
+
+
 class RuntimeAudioFinalizeTester(AsyncExtensionTester):
     """Drive audio/finalize through the real TEN routing path."""
 
@@ -174,10 +207,12 @@ class RuntimeAudioFinalizeTester(AsyncExtensionTester):
         self,
         audio_payloads: list[bytes] | None = None,
         frame_interval_seconds: float = 0.01,
+        expect_final: bool = True,
     ) -> None:
         super().__init__()
         self.audio_payloads = audio_payloads or [b"\x01\x02" * 160] * 7
         self.frame_interval_seconds = frame_interval_seconds
+        self.expect_final = expect_final
         self.sender_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
         self.received_names: list[str] = []
@@ -248,6 +283,11 @@ class RuntimeAudioFinalizeTester(AsyncExtensionTester):
             )
             return
         if name == "asr_result" and payload.get("final") is True:
+            if not self.expect_final:
+                ten_env.stop_test(
+                    _failure("silent audio produced an unexpected ASR result")
+                )
+                return
             if payload.get("text") != FINAL_TEXT:
                 ten_env.stop_test(_failure("unexpected Taiwanese transcript"))
                 return
@@ -278,7 +318,9 @@ class RuntimeAudioFinalizeTester(AsyncExtensionTester):
                 return
             self.finalize_end_received = True
 
-        if self.final_received and self.finalize_end_received:
+        if self.finalize_end_received and (
+            self.final_received or not self.expect_final
+        ):
             ten_env.stop_test()
 
     @override
@@ -345,6 +387,35 @@ def test_ten_runtime_routes_taiwanese_audio_result_and_finalize(
         "token": "offline-one-time-token"
     }
     first_websocket = first_session.websockets[0][2]
+    assert [len(payload) for payload in first_websocket.sent] == [2000, 240, 0]
+
+
+def test_ten_runtime_silent_audio_completes_on_confirmed_eof(
+    ten_runtime_app, monkeypatch
+):
+    del ten_runtime_app
+    monkeypatch.delenv("YATING_ASR_API_KEY", raising=False)
+    monkeypatch.setenv("YATING_ASR_TEST_MODE", "offline")
+    SilentEofYatingTransport.sessions.clear()
+    tester = RuntimeAudioFinalizeTester(
+        audio_payloads=[bytes(320)] * 7,
+        expect_final=False,
+    )
+    tester.set_test_mode_single(
+        "yating_asr_python",
+        json.dumps(_test_property(auto_connect=True)),
+    )
+
+    with patch(
+        "yating_asr_python.extension.YatingASRClient",
+        SilentEofYatingTransport.create_client,
+    ):
+        error = tester.run()
+
+    assert error is None, error.error_message() if error else ""
+    assert tester.finalize_end_received
+    assert not tester.final_received
+    first_websocket = SilentEofYatingTransport.sessions[0].websockets[0][2]
     assert [len(payload) for payload in first_websocket.sent] == [2000, 240, 0]
 
 

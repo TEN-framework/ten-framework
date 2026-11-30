@@ -60,6 +60,87 @@ async def test_disconnected_buffer_never_merges_two_sessions():
 
 
 @pytest.mark.asyncio
+async def test_partial_chunk_is_discarded_before_replaying_another_session():
+    extension, old_client = make_extension()
+
+    assert not await extension.send_audio(audio_frame(b"A" * 320), "session-1")
+    assert bytes(extension._pending_audio) == b"A" * 320
+    assert extension._pending_session_id == "session-1"
+
+    old_client.is_ready = False
+    extension.client = None
+    for _ in range(7):
+        await extension._consume_audio_frame(
+            extension.ten_env,
+            audio_frame(b"B" * 320, session_id="session-2"),
+        )
+
+    assert not extension._pending_audio
+    assert extension._pending_session_id is None
+    assert extension.audio_timeline.total_dropped_audio_duration == 10
+
+    replacement = FakeYatingClient()
+    extension.client = replacement
+    extension._requeue_buffered_frames()
+    while not extension.audio_frames_queue.empty():
+        await extension._consume_audio_frame(
+            extension.ten_env,
+            extension.audio_frames_queue.get_nowait(),
+        )
+
+    assert replacement.sent == [b"B" * 2000]
+    assert bytes(extension._pending_audio) == b"B" * 240
+    assert extension._pending_session_id == "session-2"
+
+
+@pytest.mark.asyncio
+async def test_default_retry_recovers_after_more_than_two_transient_failures():
+    from yating_asr_python.client import YatingClientError
+
+    class FlakyConnectableClient(FakeYatingClient):
+        attempts = 0
+
+        def __init__(self, _config):
+            super().__init__()
+
+        async def connect(self):
+            type(self).attempts += 1
+            if type(self).attempts <= 3:
+                raise YatingClientError(
+                    "503",
+                    "temporarily unavailable",
+                    retryable=True,
+                )
+
+        async def receive_event(self):
+            await asyncio.Future()
+
+    extension, _ = make_extension()
+    extension.client = None
+    extension._connection_requested = True
+    extension._emit_connection_transition = AsyncMock()
+    assert extension.config.max_reconnect_attempts == 0
+
+    with patch(
+        "yating_asr_python.extension.YatingASRClient",
+        FlakyConnectableClient,
+    ):
+        extension._schedule_reconnect(immediate=True)
+        await extension._reconnect_task
+
+    assert FlakyConnectableClient.attempts == 4
+    assert extension.is_connected()
+    assert extension._reconnect_attempt == 0
+    assert extension._permanent_error is None
+    assert extension.send_asr_error.await_count == 3
+    assert all(
+        call.args[0].code == 1000
+        for call in extension.send_asr_error.await_args_list
+    )
+    await extension.stop_connection()
+
+
+@pytest.mark.asyncio
 async def test_reconnect_limit_prevents_unbounded_token_attempts():
     extension, _ = make_extension()
     extension.client = None

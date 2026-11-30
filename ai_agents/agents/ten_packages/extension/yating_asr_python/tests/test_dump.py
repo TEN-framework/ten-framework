@@ -18,7 +18,6 @@ async def test_raw_ingress_is_dumped_once_and_protocol_eof_is_not_dumped():
 
     # The EOF is a protocol frame sent by finalize, never raw PCM dump data.
     extension._pending_audio.extend(payload)
-    extension._turn_audio_bytes = len(payload)
     task = asyncio.create_task(extension.finalize(None))
     while b"" not in client.sent:
         await asyncio.sleep(0)

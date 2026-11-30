@@ -107,7 +107,7 @@ def test_default_parameters_target_taiwanese_and_match_official_contract():
     assert value.language == "zh-TW"
     assert value.chunk_size_bytes == 2000
     assert value.token_request() == {"pipeline": "asr-zh-tw-std"}
-    assert value.max_reconnect_attempts == 2
+    assert value.max_reconnect_attempts == 0
     assert value.finalize_timeout_ms == 15_000
 
 

@@ -302,7 +302,7 @@ yating_asr_python
     "finalize_timeout_ms": 15000,
     "reconnect_initial_delay_ms": 500,
     "reconnect_max_delay_ms": 10000,
-    "max_reconnect_attempts": 2,
+    "max_reconnect_attempts": 0,
     "audio_buffer_byte_limit": 10485760
   }
 }
@@ -380,6 +380,8 @@ _expected_finalize_close  本次 close 是 finalize protocol 的一部分
 _listener_task            active connection receive loop
 _reconnect_task           唯一的重連 owner
 _pending_audio            尚未湊滿 2000 bytes 的 PCM
+_pending_session_id       _pending_audio 所屬 session
+_turn_saw_result          本 turn 是否收到非空 partial/final
 _finalize_context         當前 finalize id、metadata 與 completion event
 _utterance_metadata       utterance_begin 時的 metadata snapshot
 _last_partial_text        用於抑制重複 partial
@@ -489,10 +491,12 @@ def input_audio_sample_width() -> int:
 1. 檢查 active epoch 和 ready 狀態。
 2. 以 `try/finally` lock/unlock `AudioFrame` buffer。
 3. 把原始 frame 寫入 dumper一次。
-4. 把 bytes 加入 `_pending_audio`。
-5. 每累積 2000 bytes，送一個 binary WebSocket frame。
-6. 只有 WebSocket send 成功後，才把該段加入 `AudioTimeline`。
-7. 保留不足 2000 bytes 的尾端，等下一個 frame；finalize 時是否能直接
+4. 以 `_pending_session_id` 記錄 accumulator ownership；若新 frame 的
+   session 不同，先把舊 remainder 計為 dropped，不能跨 session 拼接。
+5. 把 bytes 加入 `_pending_audio`。
+6. 每累積 2000 bytes，送一個 binary WebSocket frame。
+7. 只有 WebSocket send 成功後，才把該段加入 `AudioTimeline`。
+8. 保留不足 2000 bytes 的尾端，等下一個 frame；finalize 時是否能直接
    送出不足 2000 bytes 的 remainder，先由 wire test 確認。
 
 `_pending_audio` 在 send 失敗時不能先刪除；只有 send 成功後才移除，
@@ -503,8 +507,10 @@ def input_audio_sample_width() -> int:
 而污染 timestamp。此時需要 vendor 提供 end-of-stream API 對內部 remainder
 做 drain；在協定確認前，這也是 finalize capability gate 的一部分。
 
-`send_audio()` 在 frame 已安全交給 active send layer 時回傳 `True`；在
-disconnected、swap 或 send failure 時回傳 `False`。
+`send_audio()` 只有在本次呼叫確實把至少一個 chunk 成功交給 active
+transport 時回傳 `True`；不足 2000 bytes 而只留在 accumulator 的 frame
+回傳 `False`。因此 base class 的 TTFW 起點不會早於第一次 WebSocket send。
+disconnected、swap 或 send failure 也回傳 `False`。
 
 ### 10.3 TEN disconnected buffer
 
@@ -517,6 +523,10 @@ ASRBufferConfigModeKeep(byte_limit=10 * 1024 * 1024)
 收到 `status:ok` 後主動 flush base `buffered_frames`，不能等待下一個新
 frame 才觸發。flush 每個 frame 時都重新讀取它自己的 metadata，並同步
 更新 `buffered_frames_size`，避免跨 session 誤配或重送。
+
+reconnect 暴露 connected 狀態前，先檢查 buffered／queued frame 的 session。
+若它和 `_pending_session_id` 不同，丟棄舊 connection 留下的 partial chunk；
+相同 session 才能先送舊 remainder 再 replay frame。
 
 ## 11. Result mapping
 
@@ -623,8 +633,10 @@ base 只有一個 mutable `finalize_id`，所以不能讓兩個 finalize 同時�
 1. 停止本 turn 的新 audio send，後續 frame 進入 bounded buffer。
 2. 在 send/finalize lock 下送出不足 2000 bytes 的 PCM remainder。
 3. 送出 zero-length binary frame `b""`，但保持 receiver 和 socket 開啟。
-4. 等待 non-empty final result 與 `asr_eof=true`。兩者若在同一訊息，必須
-   先送 final result。
+4. 若本 turn 曾收到 non-empty partial/final，等待 non-empty final result
+   與 `asr_eof=true`；兩者若在同一訊息，必須先送 final result。若整個
+   turn 沒有任何 non-empty result，vendor 的 `asr_eof=true` 即為 silent
+   turn 已完成的 acknowledgement，不等待不存在的 transcript。
 5. 設定 `_expected_finalize_close`，主動關閉已 drain 的舊 socket。
 6. 發出一次 `asr_finalize_end`。
 7. 不立即取得新 token；等待下一段音訊到達。
@@ -665,9 +677,12 @@ audio -> final -> finalize_end -> reconnect/ready
 
 - 單一 `_reconnect_task`。
 - exponential backoff：500 ms、1 s、2 s、4 s、8 s，之後 cap 10 s。
-- transient error 預設最多重試兩次，之後以 `retry_exhausted` fatal error
-  停止，避免服務異常時無限取得 token。只有部署方明確承擔額度風險時，才
-  可把 `max_reconnect_attempts` 設為 `0` 表示不限次數。
+- transient error 的 production 預設 `max_reconnect_attempts=0`，持續重試
+  直到恢復、stop 或 fatal latch；單次 backoff 仍由 10 秒 cap 限制。
+- 正整數是部署方明確選用的 retry ceiling；到達上限後以
+  `retry_exhausted` fatal error 停止。
+- 會消耗真實額度的 wire／guarder 測試使用明確的正整數上限或 no-retry
+  probe；production 預設不因測試額度政策而降低可用性。
 - `status:ok` 後 reset backoff counter。
 - stop、fatal error、expected replacement 不可啟動重連。
 - 每次 retry 都呼叫 public `start_connection()`，確保 base 發出
@@ -1004,8 +1019,8 @@ availability 數字。
 6. **Finalize capability gate**：真實服務已驗證 SDK 的
    `b"" -> final/EOF -> close` sequence；timeout、disconnected、
    same-session two cycles 亦已全綠。
-7. **Recovery gate**：bounded transient retry、epoch guard、no retry after
-   fatal/stop 全綠。
+7. **Recovery gate**：unlimited default transient recovery、opt-in bounded
+   retry、epoch guard、no retry after fatal/stop 全綠。
 8. **External gate**：一次、無重試的真實台語 Yating wire validation 已通過。
 9. **Guarder gate**：適用的 TEN 共用規範案例已逐項通過；multi-language
    依 capability 跳過。
@@ -1211,3 +1226,19 @@ information finding。原始程式只輸出 `args.api_key_env` 的環境變數�
 credential source 名稱。驗證結果：targeted wire-spike tests 7 passed；完整
 extension-local offline suite 42 passed、2 skipped。測試 runner 已移除 API key
 與 live opt-in，這次 remediation 沒有呼叫 Yating。
+
+### 20.6 2026-11-30 ASR design review remediation
+
+自動 review 依 ASR guide 提出三個 P1 merge blocker 與一個 P2 metrics 問題。
+本輪修正如下：
+
+| Finding | 修正 | Regression |
+| --- | --- | --- |
+| Partial chunk 跨 session | `_pending_session_id` 綁定 accumulator ownership；disconnected buffer、queued replay 或 live frame 切換 session 時，舊 remainder 先記為 dropped，不送入新 session | session A 留 320 bytes、斷線後 replay session B；第一個 2000-byte transport chunk 只能包含 B |
+| Silent PCM + EOF timeout | finalize 改以「是否曾收到 non-empty result」判斷；沒有 result 時 `asr_eof=true` 直接完成 silent turn，有 partial 時仍要求 final | 真正的 `AsyncExtensionTester` 經 in-memory Yating transport 送 silent PCM，只回 EOF，必須收到 `asr_finalize_end` 且無 error/result；另驗證 partial + EOF 缺 final 仍 timeout |
+| Bounded retry production default | `config.py` 與 shipped `property.json` 預設改為 `0`（unlimited）；正整數上限仍是 opt-in 且保留 exhaustion test | 預設設定連續三次 transient failure 後第四次恢復，不產生 fatal error |
+| TTFW 早於 transport send | `_flush_pending_locked()` 回報實際送出 bytes；`send_audio()` 只有送出至少一個 vendor chunk 才回傳 `True` | 前六個 320-byte frame 不啟動 `first_audio_time`，第七個形成 2000-byte send 後才啟動 |
+
+完整 extension-local offline suite 結果為 47 passed、2 skipped。這些測試會移除
+API key 與所有 live opt-in，使用 mock／in-memory transport；本輪沒有呼叫
+Yating，也沒有取得或消耗 one-time token。

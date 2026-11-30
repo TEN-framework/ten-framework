@@ -35,7 +35,7 @@ class YatingASRConfig(BaseModel):
     finalize_timeout_ms: int = 15_000
     reconnect_initial_delay_ms: int = 500
     reconnect_max_delay_ms: int = 10_000
-    max_reconnect_attempts: int = 2
+    max_reconnect_attempts: int = 0
     audio_buffer_byte_limit: int = 10 * 1024 * 1024
 
     @field_validator(

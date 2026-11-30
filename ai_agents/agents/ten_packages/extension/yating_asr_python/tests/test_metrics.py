@@ -4,6 +4,28 @@ from .mock import audio_frame, make_extension
 
 
 @pytest.mark.asyncio
+async def test_ttfw_starts_only_after_first_chunk_reaches_transport():
+    extension, client = make_extension()
+
+    for _ in range(6):
+        await extension._consume_audio_frame(
+            extension.ten_env,
+            audio_frame(bytes(320), session_id="session"),
+        )
+        assert extension.first_audio_time is None
+        assert not client.sent
+
+    await extension._consume_audio_frame(
+        extension.ten_env,
+        audio_frame(bytes(320), session_id="session"),
+    )
+
+    assert extension.first_audio_time is not None
+    assert [len(chunk) for chunk in client.sent] == [2000]
+    assert len(extension._pending_audio) == 240
+
+
+@pytest.mark.asyncio
 async def test_audio_timeline_counts_only_successfully_sent_pcm_chunks():
     extension, client = make_extension()
     payload = bytes(3200)

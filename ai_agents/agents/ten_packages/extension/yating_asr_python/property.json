@@ -15,7 +15,7 @@
     "finalize_timeout_ms": 15000,
     "reconnect_initial_delay_ms": 500,
     "reconnect_max_delay_ms": 10000,
-    "max_reconnect_attempts": 2,
+    "max_reconnect_attempts": 0,
     "audio_buffer_byte_limit": 10485760
   }
 }
