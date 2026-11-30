@@ -518,7 +518,6 @@ class SpekoASRClient:
                         "Speko ASR session send failed",
                         retryable=True,
                     )
-                stream.ledger.counted()
         else:
             await self._ws.send(audio)
         if audio:
@@ -568,7 +567,7 @@ class SpekoASRClient:
             # Run as a plain session: the stream logs the commit, and its
             # answer is paired here as on a plain socket.
             try:
-                commit_id, _ = await self.stream.commit()
+                commit_id, answered = await self.stream.commit()
             except GatewayError as error:
                 raise await self._stream_failure(error) from error
             if commit_id is None:
@@ -577,6 +576,17 @@ class SpekoASRClient:
                     "Speko ASR stream sent no commit id",
                     retryable=True,
                 )
+            if answered.done():
+                # Answered while its write was on the wire: the final went
+                # out already, and this commit is over.
+                self._audio_since_commit = False
+                if not answered.result():
+                    raise SpekoCommitTimeout(
+                        "commit_unanswered",
+                        "Speko ASR stream could not answer the commit",
+                        retryable=True,
+                    )
+                return
             self.stream.ledger.forget(commit_id)
             pending = _PendingCommit(commit_id, context)
             self._pending_commits[pending.commit_id] = pending

@@ -62,6 +62,12 @@ _SECRET_PREFIX = re.compile(
 MAX_ENDED_SESSIONS = 64
 
 
+def _has_stream(client: Any) -> bool:
+    """The client's session is a stream, continuing or run as plain: its
+    ledger alone says what audio was sent, once."""
+    return isinstance(getattr(client, "stream", None), ContinuingStream)
+
+
 def _continuing(client: Any) -> bool:
     """A continuing stream carries the client's session, and it continues a
     drop. A stream that would end as a plain session ("auto" before
@@ -662,7 +668,7 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                     return False
                 client = self.client
                 assert client is not None
-                if _continuing(client):
+                if _has_stream(client):
                     try:
                         await client.send_audio(audio)
                     except Exception:
@@ -694,7 +700,7 @@ class SpekoASRExtension(AsyncASRBaseExtension):
 
     def _sync_stream(self, client: SpekoASRClient) -> None:
         """Put audio the stream's ledger counts as sent on TEN's timeline."""
-        if _continuing(client):
+        if _has_stream(client):
             self._add_sent_bytes(client.stream.ledger.take_sent())
 
     def _add_sent_bytes(self, size: int) -> None:

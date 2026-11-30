@@ -77,15 +77,10 @@ class StreamLedger:
         self.sent = max(self.sent, min(position, self.accepted))
 
     def take_sent(self) -> int:
-        """Bytes newly sent since the last call (or since counted())."""
+        """Bytes newly sent since the last call."""
         new = max(0, self.sent - self._taken)
         self._taken = max(self._taken, self.sent)
         return new
-
-    def counted(self) -> None:
-        """The owner counted all accepted audio as sent itself (a stream run
-        as a plain session): take_sent() never reports it again."""
-        self._taken = max(self._taken, self.accepted)
 
     def unsent(self) -> int:
         """Bytes accepted that no provider got (final once the stream ends)."""

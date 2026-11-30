@@ -1964,3 +1964,67 @@ async def test_auto_keeps_frames_offered_while_a_timed_out_socket_drains(
     words = final_words(events)
     assert {"w3", "w4", "w5"} <= set(words), words
     assert not gap_errors(events)
+
+
+@pytest.mark.parametrize("continuation", [False, "auto"])
+@pytest.mark.asyncio
+async def test_an_answer_before_the_commit_write_returns_ends_the_finalize(
+    monkeypatch, continuation
+):
+    from websockets.asyncio.client import ClientConnection
+
+    original = ClientConnection.send
+
+    async def slow_commit(self, message, *args, **kwargs):
+        await original(self, message, *args, **kwargs)
+        if isinstance(message, str) and "input.commit" in message:
+            # On the wire; its answer arrives before the write returns.
+            await asyncio.sleep(0.2)
+
+    monkeypatch.setattr(ClientConnection, "send", slow_commit)
+    fake = FakeRelay(final_every=1000, covered=False)
+    async with relay(fake) as origin:
+        ext, events = extension(
+            origin, continuation=continuation, finalize_timeout_sec=2.0
+        )
+        await ext.start_connection()
+        await ext.send_audio(frame(block(1)), "s")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await ext.on_data(ext.ten_env, finalize_data("one"))
+        elapsed = loop.time() - started
+        await ext.stop_connection()
+    assert elapsed < 1.0, elapsed
+    assert final_words(events) == ["w1"]
+    assert [e["finalize_id"] for e in payloads(events, "asr_finalize_end")] == [
+        "one"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_auto_counts_a_frame_once_when_the_first_covered_ms_comes_mid_write(
+    monkeypatch,
+):
+    from websockets.asyncio.client import ClientConnection
+
+    original = ClientConnection.send
+
+    async def slow_send(self, message, *args, **kwargs):
+        await original(self, message, *args, **kwargs)
+        if isinstance(message, bytes):
+            # On the wire; its final (the first covered_ms) arrives first.
+            await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(ClientConnection, "send", slow_send)
+    fake = FakeRelay(final_every=1)
+    async with relay(fake) as origin:
+        ext, _ = extension(origin, continuation="auto")
+        await ext.start_connection()
+        for value in (1, 2):
+            await ext.send_audio(frame(block(value)), "s")
+            await asyncio.sleep(0.1)
+        sent = ext._sent_audio_bytes
+        timeline = ext.audio_timeline.get_total_user_audio_duration()
+        await ext.stop_connection()
+    assert sent == 2 * BLOCK
+    assert timeline == 2 * BLOCK_MS
