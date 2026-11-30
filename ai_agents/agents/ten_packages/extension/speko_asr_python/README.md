@@ -19,6 +19,7 @@ your graph.
 | `params.options` | `{}` | Diarization, keywords, noise reduction, or namespaced provider options |
 | `params.buffer_duration_ms` | `5000` | Audio retained while disconnected, `0`–`30000`; `0` discards |
 | `params.max_reconnect_attempts` | `0` | Reconnect attempts before a fatal `retry_exhausted`; `0` retries until stop |
+| `params.continuation` | `true` | Continue a dropped stream in a new Router session instead of starting over (see [Stream continuation](#stream-continuation)) |
 
 The disconnected buffer is held in memory and is also capped at 10 MiB, which
 binds before 30 seconds at high sample rates or channel counts. When a frame
@@ -81,6 +82,50 @@ Each `session.ready` logs the Router `request_id` and the route, including its
 For an explicit route, set `routing` to
 `{"mode":"explicit","provider":"deepgram","model":"nova-3"}`.
 
+
+## Stream continuation
+
+With `params.continuation` on (the default), the first `session.configure`
+carries an empty `continuation` object. When `session.ready` confirms it
+together with `commit_ids`, a dropped socket no longer loses audio: the
+stream keeps the last 15 seconds of audio and its commits, opens a new session
+that continues the old one, and replays from the point the Router said was
+final (`covered_ms`). Results keep their places on TEN's audio timeline across
+the seam. Routers that do not confirm, and `params.continuation: false`, keep
+the plain reconnect behaviour.
+
+- `continuation.py` is the Speko gateway's continuation client, vendored
+  unchanged (its header names the source commit). `continuation_compat.py`
+  gives it the aiohttp names it expects over this extension's `websockets`
+  connection.
+- `stream.py` holds one continuing stream and its ledger: audio accepted,
+  sent (a completed write, or audio a final's `covered_ms` acknowledged),
+  finalized and lost, and the commits waiting for an answer. The extension
+  only maps the ledger onto TEN's timeline, result ids, `actual_send` and
+  `session_gap` errors.
+- TEN sees no disconnect during a continuation. A drop that is not a clean
+  close sends one non-fatal `error` with the cause as `vendor_info.code`.
+- A non-fatal `error` with `vendor_info.code` `session_gap` gives a span of
+  user audio whose transcript is not reliable: a seam the client could not
+  prove (words may be missing or repeated), or a stream that ended without
+  the Router's `session.closed` before its words were final (they are
+  missing). No gap is reported after a stop or a fatal error.
+- One stream carries one TEN `session_id`. A frame of another session finishes
+  the stream (its last results report under its own session); the new session
+  gets a fresh stream, new result ids and its own reconnect budget. A finalize
+  for a session that has ended commits nothing.
+- A finalize commits the stream's audio and waits up to
+  `finalize_timeout_sec`. A commit that times out, or that the stream could not
+  answer, is over: the finalize ends without TTLW, and a late answer is an
+  ordinary final of the next turn.
+- Every redial of a continuation goes through the reconnect policy: the same
+  attempt count, backoff and `max_reconnect_attempts`. A continuation also
+  stops after three attempts or 30 seconds without a session; the extension
+  then starts a fresh session. A refused continuation is not fatal by itself;
+  account refusals (`authentication_failed`, `insufficient_credit`) are.
+- Router-supplied text is never logged or reported: error messages are fixed
+  text with the code, and route fields are reported only in the shape of names
+  like `deepgram` or `nova-3` (anything else becomes `redacted`).
 
 ## Testing
 

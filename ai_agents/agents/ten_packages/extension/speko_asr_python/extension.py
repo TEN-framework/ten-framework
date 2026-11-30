@@ -6,6 +6,7 @@
 import asyncio
 import copy
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -33,12 +34,66 @@ from .client import (
     LATE_COMMIT_CONTEXT,
     SpekoASRClient,
     SpekoCommitTimeout,
+    SpekoContinuationError,
     SpekoRouterError,
 )
 from .config import SpekoASRConfig, safe_error, safe_url
+from .continuation import DialCancelled
+from .continuation_compat import GatewayError
+from .stream import ContinuingStream
 
 # Disconnected audio stays in memory; bound it for high-rate input.
 MAX_BUFFER_BYTES = 10 * 1024 * 1024
+# Router-supplied identifiers are logged only when they look like one.
+_SAFE_FIELD = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
+# Route fields reported, and the shape their values must have: lowercase
+# words of up to 12 letters or digits joined by - _ . or /, such as deepgram,
+# nova-3, gpt-4o-transcribe or us-east-1. Keys, mixed case and long runs, the
+# shapes of API keys and tokens, are replaced by ROUTE_PLACEHOLDER.
+_ROUTE_KEYS = ("provider", "model", "region", "attempt_id")
+_ROUTE_VALUE = re.compile(r"[a-z0-9]{1,12}(?:[-_./][a-z0-9]{1,12}){0,5}")
+ROUTE_PLACEHOLDER = "redacted"
+# Leading words of API keys and tokens (sk_..., ghp_..., xoxb-..., eyJ...).
+_SECRET_PREFIX = re.compile(
+    r"(?:sk|pk|rk|ak|ghp|gho|ghs|ghu|xox[a-z]?|eyj|key|token|secret|bearer"
+    r"|api|auth|pat)(?:[-_./]|$)"
+)
+# Ended TEN sessions remembered, so their late finalizes commit nothing.
+MAX_ENDED_SESSIONS = 64
+
+
+def _continuing(client: Any) -> bool:
+    """A continuing stream carries the client's session."""
+    return isinstance(getattr(client, "stream", None), ContinuingStream)
+
+
+def _safe_field(value: Any) -> str:
+    text = str(value) if value is not None else ""
+    if not text:
+        return ""
+    return text if _SAFE_FIELD.fullmatch(text) else "invalid"
+
+
+def _safe_route(route: Any) -> dict[str, str]:
+    """The Router's route reduced to known fields of known shapes: it is
+    logged and reported in vendor metadata on every error."""
+    if not isinstance(route, dict):
+        return {}
+    safe = {}
+    for key in _ROUTE_KEYS:
+        value = route.get(key)
+        if value is None or value == "":
+            continue
+        text = str(value)
+        known = (
+            isinstance(value, str)
+            and _ROUTE_VALUE.fullmatch(text) is not None
+            and not _SECRET_PREFIX.match(text)
+        )
+        safe[key] = text if known else ROUTE_PLACEHOLDER
+    return safe
+
+
 FATAL_ROUTER_CODES = frozenset(
     {
         "authentication_failed",
@@ -88,6 +143,12 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         self._audio_queue_drained = asyncio.Event()
         self._audio_queue_drained.set()
         self._finalize_context: dict[str, Any] | None = None
+        # The TEN session of the last frame consumed. On a continuing stream
+        # its change finishes the stream: a stream carries one session.
+        self._frame_session: str | None = None
+        # TEN sessions whose frames were followed by another session's, most
+        # recent last: their late finalizes commit nothing.
+        self._ended_sessions: dict[str, None] = {}
 
     @override
     def vendor(self) -> str:
@@ -197,7 +258,14 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                 finalize_timeout_sec=self.config.finalize_timeout_sec,
                 on_event=on_event,
                 on_disconnect=on_disconnect,
+                continuation=self.config.continuation,
+                before_redial=self._before_redial,
+                sample_rate=self.config.sample_rate,
+                channels=self.config.channels,
             )
+            # Where this client's stream starts on the provider timeline.
+            client.origin_ms = self._provider_origin_ms
+            client.refused_bytes = 0
             self.client = client
             try:
                 await client.connect()
@@ -217,6 +285,8 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         self._connection_epoch += 1
         client, self.client = self.client, None
         if client is not None:
+            # Before any wait for its locks: a retired client never redials.
+            client.stop_redials()
             self._retired_clients.append(client)
 
     async def _close_retired_clients(self, *, drain: bool = False) -> None:
@@ -227,6 +297,8 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                 client = self._retired_clients.pop(0)
                 try:
                     await client.close(drain=drain)
+                    if _continuing(client):
+                        await self._account_stream(client)
                     if (
                         drain
                         and isinstance(client.usage, dict)
@@ -356,6 +428,9 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         # Coupled to TEN's serialized consumer so metadata cannot change during
         # a finalize handshake. Keep all base buffering/TTFW accounting intact.
         async with self._input_lock:
+            # Before metadata moves to the frame's session: the ending
+            # stream's last results report under the session they belong to.
+            await self._end_stream_on_session_change(frame)
             async with self._metadata_lock:
                 if self.stopped:
                     return
@@ -391,6 +466,79 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                         self.buffered_frames_size -= dropped_size
                         self._record_dropped_audio(dropped_size)
                 await super()._handle_audio_frame(ten_env, frame)
+
+    async def _end_stream_on_session_change(self, frame: AudioFrame) -> None:
+        """A continuing stream carries one TEN session. When the frames'
+        session_id changes, the stream is finished normally (its last results
+        report under the session they belong to) and the next session starts
+        a fresh stream with its own result ids and reconnect budget."""
+        session = self._frame_session_id(frame)
+        if self.stopped or session is None:
+            return
+        previous, self._frame_session = self._frame_session, session
+        if previous is None or previous == session:
+            return
+        if self.config is None or not self.config.continuation:
+            return
+        self._ended_sessions.pop(session, None)
+        self._ended_sessions[previous] = None
+        while len(self._ended_sessions) > MAX_ENDED_SESSIONS:
+            del self._ended_sessions[next(iter(self._ended_sessions))]
+        client = self.client
+        finished = False
+        if client is not None and _continuing(client):
+            async with self._swap_lock:
+                if client is self.client:
+                    async with self._io_lock:
+                        # Still the current client: what it reports while
+                        # draining is the old session's.
+                        await client.close(drain=True)
+                    self._detach_client()
+                    await self._close_retired_clients()
+                    finished = True
+        # The new session has its own result ids and reconnect budget, and
+        # its connection is reported under it.
+        self._reconnect_attempts = 0
+        metadata = self._frame_metadata(frame)
+        async with self._metadata_lock:
+            self.uuid = self._get_uuid()
+            self.metadata = metadata
+            self.session_id = session
+        if finished:
+            await self._ensure_connection()
+
+    async def _account_stream(self, client: SpekoASRClient) -> None:
+        """A closed continuing stream's last account: audio a provider got is
+        sent, audio it never got is dropped, and audio no final closed, when
+        the Router did not end the stream with session.closed, is one
+        non-fatal session_gap. No gap after a stop or a fatal error."""
+        assert _continuing(client)
+        ledger = client.stream.ledger
+        self._add_sent_bytes(ledger.take_sent())
+        lost = ledger.lost_ms()
+        refused, client.refused_bytes = client.refused_bytes, 0
+        if refused:
+            # Frames it refused follow its audio on the timeline: lost too.
+            end = ledger.ms(ledger.accepted + refused)
+            lost = (lost[0] if lost else ledger.ms(ledger.accepted), end)
+        span = None
+        if lost is not None and not self.stopped and not self._permanent_error:
+            span = (
+                self._real_ms(client.origin_ms + lost[0], start=True),
+                self._real_ms(client.origin_ms + lost[1]),
+            )
+        self._record_dropped_audio(ledger.unsent() + refused)
+        if span is not None and lost is not None:
+            await self._send_gap(span[0], span[1], lost[0], lost[1], ended=True)
+
+    @staticmethod
+    def _frame_metadata(frame: AudioFrame) -> dict[str, Any]:
+        raw, _ = frame.get_property_to_json("metadata")
+        try:
+            metadata = json.loads(raw) if raw else None
+        except ValueError:
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
 
     def _drop_buffered_frames(self) -> None:
         dropped = []
@@ -437,23 +585,31 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         # 0 (the default) retries until stopped; only a non-retryable error
         # latches. An operator may set a ceiling that latches retry_exhausted.
         limit = self.config.max_reconnect_attempts if self.config else 0
-        while not limit or self._reconnect_attempts < limit:
-            delay = self.RECONNECT_DELAYS[
-                min(self._reconnect_attempts, len(self.RECONNECT_DELAYS) - 1)
-            ]
+        while True:
+            while not limit or self._reconnect_attempts < limit:
+                delay = self.RECONNECT_DELAYS[
+                    min(
+                        self._reconnect_attempts, len(self.RECONNECT_DELAYS) - 1
+                    )
+                ]
+                async with self._swap_lock:
+                    await self._close_retired_clients()
+                if self._connection_disabled():
+                    return
+                if self.is_connected():
+                    return
+                await asyncio.sleep(delay)
+                self._reconnect_attempts += 1
+                await self._ensure_connection()
+                if self.is_connected():
+                    return
             async with self._swap_lock:
                 await self._close_retired_clients()
-            if self._connection_disabled():
-                return
-            if self.is_connected():
-                return
-            await asyncio.sleep(delay)
-            self._reconnect_attempts += 1
-            await self._ensure_connection()
-            if self.is_connected():
-                return
-        async with self._swap_lock:
-            await self._close_retired_clients()
+            if self._reconnect_attempts < limit and not self.is_connected():
+                # A new TEN session reset the budget during the cleanup: its
+                # attempts are its own.
+                continue
+            break
         if not self.stopped and self._permanent_error is None:
             self._permanent_error = SpekoRouterError(
                 "retry_exhausted", "Speko ASR reconnect attempts exhausted"
@@ -461,6 +617,28 @@ class SpekoASRExtension(AsyncASRBaseExtension):
             await self._report_router_error(
                 self._permanent_error, ModuleErrorCode.FATAL_ERROR
             )
+
+    async def _before_redial(self) -> None:
+        """The reconnect policy for a continuing stream's own redials: the
+        same attempt count, backoff and ceiling as _reconnect, so continuing
+        and starting over share one budget."""
+        epoch = self._connection_epoch
+        limit = self.config.max_reconnect_attempts if self.config else 0
+        if limit and self._reconnect_attempts >= limit:
+            raise GatewayError(
+                "Speko ASR reconnect attempts exhausted",
+                code="retry_exhausted",
+                retryable=False,
+            )
+        await asyncio.sleep(
+            self.RECONNECT_DELAYS[
+                min(self._reconnect_attempts, len(self.RECONNECT_DELAYS) - 1)
+            ]
+        )
+        if self.stopped or epoch != self._connection_epoch:
+            # Replaced or stopped during the backoff: no redial, no attempt.
+            raise DialCancelled()
+        self._reconnect_attempts += 1
 
     @override
     async def send_audio(
@@ -477,6 +655,16 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                     return False
                 client = self.client
                 assert client is not None
+                if _continuing(client):
+                    try:
+                        await client.send_audio(audio)
+                    except Exception:
+                        # Never accepted: dropped once the stream closes.
+                        client.refused_bytes += len(audio)
+                        raise
+                    if epoch == self._connection_epoch:
+                        self._sync_stream(client)
+                    return epoch == self._connection_epoch
                 await client.send_audio(audio)
                 if epoch != self._connection_epoch:
                     return False
@@ -496,6 +684,23 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         if error is not None:
             await self._reset_connection(error, epoch)
         return False
+
+    def _sync_stream(self, client: SpekoASRClient) -> None:
+        """Put audio the stream's ledger counts as sent on TEN's timeline."""
+        if _continuing(client):
+            self._add_sent_bytes(client.stream.ledger.take_sent())
+
+    def _add_sent_bytes(self, size: int) -> None:
+        # Each increment from cumulative bytes, not separately rounded
+        # durations (notably for 44.1 kHz input).
+        if size <= 0:
+            return
+        before_ms = self._audio_duration_ms(self._sent_audio_bytes)
+        self._sent_audio_bytes += size
+        self._total_audio_bytes += size
+        self.audio_timeline.add_user_audio(
+            self._audio_duration_ms(self._sent_audio_bytes) - before_ms
+        )
 
     @override
     async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
@@ -544,6 +749,9 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                     return
                 client = self.client
                 assert client is not None
+                if _continuing(client):
+                    acknowledged = await self._commit_stream(client)
+                    return
                 self._commit_task = asyncio.create_task(
                     client.commit(self._result_context())
                 )
@@ -613,6 +821,28 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                             # result id; a late final keeps this one.
                             self.uuid = self._get_uuid()
 
+    async def _commit_stream(self, client: SpekoASRClient) -> bool:
+        """Commit a continuing stream's audio: True once answered. A commit
+        that times out or that the stream could not answer is over: the
+        finalize ends, and a late answer is a plain final of the next turn."""
+        context = self._finalize_context or {}
+        if str(context.get("session_id")) in self._ended_sessions:
+            # That session's stream is gone: nothing of it is left to commit.
+            return False
+        self._commit_task = asyncio.create_task(client.commit())
+        try:
+            await self._commit_task
+            return True
+        except SpekoCommitTimeout as timeout:
+            self.ten_env.log_warn(
+                "Speko ASR commit was not acknowledged: "
+                f"{_safe_field(timeout.code)}",
+                category=LOG_CATEGORY_VENDOR,
+            )
+            return False
+        finally:
+            self._commit_task = None
+
     async def _reset_connection(
         self,
         error: SpekoRouterError,
@@ -630,6 +860,10 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         # One classification drives the latch and every report.
         code = self._module_error_code(error, setup=setup)
         fatal = code == ModuleErrorCode.FATAL_ERROR
+        if getattr(error, "refused", False) is True:
+            # The Router refused to continue: an answer, not an outage. The
+            # fresh session gets its own attempts.
+            self._reconnect_attempts = 0
         if fatal:
             self._permanent_error = error
         await self._report_router_error(error, code)
@@ -661,11 +895,11 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         epoch = self._connection_epoch
         event_type = event.get("type")
         if event_type == "session.ready":
-            self._route = dict(event.get("route", {}))
+            self._route = _safe_route(event.get("route"))
             self._reconnect_attempts = 0
             self.ten_env.log_info(
                 "Speko ASR session.ready: "
-                f"request_id={event.get('request_id', '')} "
+                f"request_id={_safe_field(event.get('request_id'))} "
                 f"route={self._route.get('provider', '')}/"
                 f"{self._route.get('model', '')} "
                 f"region={self._route.get('region', '')} "
@@ -704,9 +938,49 @@ class SpekoASRExtension(AsyncASRBaseExtension):
                 int((time.monotonic() - self._connect_started_at) * 1000)
             )
         elif event_type in {"transcript.delta", "transcript.final"}:
-            await self._send_transcript(
-                event, final=event_type == "transcript.final"
+            client = self.client
+            if client is not None and _continuing(client):
+                await self._send_stream_result(
+                    client, event, final=event_type == "transcript.final"
+                )
+            else:
+                await self._send_transcript(
+                    event, final=event_type == "transcript.final"
+                )
+        elif event_type == "session.reconnecting":
+            # The stream continues in a new session; input keeps going to
+            # its replay log, so TEN sees no disconnect.
+            cause = _safe_field(event.get("cause")) or "socket_closed"
+            self.ten_env.log_warn(
+                "Speko ASR stream dropped, continuing in a new session: "
+                f"cause={cause}",
+                category=LOG_CATEGORY_KEY_POINT,
             )
+            if event.get("clean") is not True:
+                # A failure, not a completed close handshake: TEN's rules
+                # want a non-fatal error even though the stream recovers.
+                await self._report_router_error(
+                    SpekoRouterError(
+                        cause,
+                        "Speko ASR stream dropped; continuing in a new session",
+                        retryable=True,
+                    ),
+                    ModuleErrorCode.NON_FATAL_ERROR,
+                )
+        elif event_type in {"session.continued", "session.restarted"}:
+            self._route = _safe_route(event.get("route"))
+            self._reconnect_attempts = 0
+            self.ten_env.log_info(
+                f"Speko ASR {event_type}: "
+                f"request_id={_safe_field(event.get('request_id'))} "
+                f"route={self._route.get('provider', '')}/"
+                f"{self._route.get('model', '')} "
+                f"replayed_ms={_safe_field(event.get('replayed_ms'))} "
+                f"exact={event.get('exact') is True}",
+                category=LOG_CATEGORY_KEY_POINT,
+            )
+        elif event_type == "session.gap":
+            await self._report_gap(event)
         elif event_type in {"usage.updated", "session.closed"}:
             await self.send_vendor_metrics(
                 {"usage": dict(event.get("usage", {}))}
@@ -816,11 +1090,174 @@ class SpekoASRExtension(AsyncASRBaseExtension):
         if final and late is None:
             self._final_cursor_ms = max(self._final_cursor_ms, end_ms)
 
+    async def _send_stream_result(
+        self, client: SpekoASRClient, event: dict[str, Any], *, final: bool
+    ) -> None:
+        """A continuing stream's result on TEN's timeline. Its times are on
+        the stream's one timeline, which starts at client.origin_ms; timed
+        words keep their places, an untimed result runs from where the last
+        final ended to its covered_ms, or to the stream's audio so far."""
+        epoch = self._connection_epoch
+        assert _continuing(client)
+        ledger = client.stream.ledger
+        self._sync_stream(client)
+        if event.get("commit_failed"):
+            self.ten_env.log_warn(
+                "Speko ASR commit was not answered: "
+                f"{_safe_field(event.get('commit_failed'))}",
+                category=LOG_CATEGORY_VENDOR,
+            )
+        origin = client.origin_ms
+        covered = event.get("covered_ms")
+        covered = covered if type(covered) is int and covered >= 0 else None
+        words: list[ASRWord] = []
+        for segment in event.get("segments") or []:
+            try:
+                start, end = int(segment["start_ms"]), int(segment["end_ms"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 0 <= start <= end:
+                mapped = self._real_ms(origin + start, start=True)
+                words.append(
+                    ASRWord(
+                        word=str(segment.get("text", "")),
+                        start_ms=mapped,
+                        duration_ms=max(
+                            0, self._real_ms(origin + end) - mapped
+                        ),
+                        stable=final,
+                    )
+                )
+        if words:
+            start_ms = min(word.start_ms for word in words)
+            end_ms = max(word.start_ms + word.duration_ms for word in words)
+        else:
+            start_ms = self._final_cursor_ms
+            stream_end = (
+                covered if covered is not None else ledger.ms(ledger.accepted)
+            )
+            end_ms = max(start_ms, self._real_ms(origin + stream_end))
+        text = str(event.get("text", ""))
+        if text.strip():
+            async with self._metadata_lock:
+                if self.stopped or epoch != self._connection_epoch:
+                    return
+                metadata = copy.deepcopy(self.metadata or {})
+                info = metadata.setdefault("asr_info", {})
+                if not isinstance(info, dict):
+                    info = metadata["asr_info"] = {}
+                info.update(vendor=self.vendor(), locked=False)
+                if event.get("speaker") is not None:
+                    info["speaker"] = event["speaker"]
+                previous, self.metadata = self.metadata, metadata
+                try:
+                    await self.send_asr_result(
+                        ASRResult(
+                            text=text,
+                            final=final,
+                            start_ms=start_ms,
+                            duration_ms=max(0, end_ms - start_ms),
+                            language=(
+                                self.config.language if self.config else "en-US"
+                            ),
+                            words=words,
+                            metadata=copy.deepcopy(metadata),
+                        )
+                    )
+                finally:
+                    self.metadata = previous
+        elif not final or (covered is None and not words):
+            # An empty final says where its audio ends only with covered_ms.
+            return
+        if final:
+            self._final_cursor_ms = max(self._final_cursor_ms, end_ms)
+
+    async def _report_gap(self, event: dict[str, Any]) -> None:
+        """The transcript of a span of audio is unreliable after a seam:
+        words in it may be missing or repeated. A non-fatal error says so;
+        the stream itself goes on."""
+        client = self.client
+        try:
+            from_ms, to_ms = int(event["from_ms"]), int(event["to_ms"])
+        except (KeyError, TypeError, ValueError):
+            return
+        if client is None or not _continuing(client):
+            return
+        self._sync_stream(client)
+        await self._send_gap(
+            self._real_ms(client.origin_ms + from_ms, start=True),
+            self._real_ms(client.origin_ms + to_ms),
+            from_ms,
+            to_ms,
+        )
+
+    async def _send_gap(
+        self,
+        start: int,
+        end: int,
+        from_ms: int,
+        to_ms: int,
+        *,
+        ended: bool = False,
+    ) -> None:
+        """One non-fatal session_gap. ended: the stream ended before the
+        words of that audio were final, so they are missing; otherwise a
+        seam could not be proved, so words in it may be missing or
+        repeated."""
+        end = max(start, end)
+        if ended:
+            message = (
+                f"Speko ASR transcript misses the words in {start}-{end} ms "
+                "of user audio: its stream ended before they were final"
+            )
+        else:
+            message = (
+                "Speko ASR transcript may miss or repeat words in "
+                f"{start}-{end} ms of user audio after a reconnect"
+            )
+        self.ten_env.log_warn(message, category=LOG_CATEGORY_VENDOR)
+        await self.send_asr_error(
+            ModuleError(
+                module="asr",
+                code=ModuleErrorCode.NON_FATAL_ERROR.value,
+                message=message,
+                vendor_info=ModuleErrorVendorInfo(
+                    vendor=self.vendor(),
+                    code="session_gap",
+                    message=f"from_ms={from_ms} to_ms={to_ms}",
+                ),
+            )
+        )
+
+    def _real_ms(self, provider_ms: int, *, start: bool = False) -> int:
+        """Where provider_ms (sent audio plus silence) lies on TEN's audio
+        timeline (user plus dropped audio). Past what the timeline holds, the
+        stream's audio not yet counted as sent follows its end. A start at a
+        boundary maps after dropped audio there, an end before it."""
+        timeline = self.audio_timeline
+        provider_ms = max(0, provider_ms)
+        total = (
+            timeline.total_user_audio_duration
+            + timeline.total_silence_audio_duration
+        )
+        if provider_ms >= total:
+            return (
+                timeline.get_total_user_audio_duration() + provider_ms - total
+            )
+        mapped = timeline.get_audio_duration_before_time(provider_ms)
+        if start:
+            mapped = max(
+                mapped,
+                timeline.get_audio_duration_before_time(provider_ms + 1) - 1,
+            )
+        return mapped
+
     async def _report_router_error(
         self, error: SpekoRouterError, code: ModuleErrorCode
     ) -> None:
         self.ten_env.log_error(
-            f"vendor_error: code={error.code}, message={safe_error(error)}",
+            f"vendor_error: code={_safe_field(error.code)}, "
+            f"message={safe_error(error)}",
             category=LOG_CATEGORY_VENDOR,
         )
         await self.send_asr_error(
@@ -896,6 +1333,10 @@ class SpekoASRExtension(AsyncASRBaseExtension):
     def _module_error_code(
         error: SpekoRouterError, *, setup: bool = False
     ) -> ModuleErrorCode:
+        if isinstance(error, SpekoContinuationError):
+            # A refused continuation says nothing of a fresh session, whose
+            # own handshake is classified when it is tried.
+            return ModuleErrorCode.NON_FATAL_ERROR
         # A handshake/configuration rejection the Router marks non-retryable
         # would fail the same way on every reconnect.
         if error.code in FATAL_ROUTER_CODES or (setup and not error.retryable):
@@ -912,5 +1353,7 @@ class SpekoASRExtension(AsyncASRBaseExtension):
 
     def _vendor_info(self, error: SpekoRouterError) -> ModuleErrorVendorInfo:
         return ModuleErrorVendorInfo(
-            vendor=self.vendor(), code=error.code, message=safe_error(error)
+            vendor=self.vendor(),
+            code=_safe_field(error.code),
+            message=safe_error(error),
         )
