@@ -1,6 +1,6 @@
 # Vendored from SpekoAI/gateway
 # integrations/python/speko_gateway/_relay_continuation.py at commit
-# d869d339cc517fac3dd8e453989fdfa710253524. Only the imports differ from the
+# 2378e3510f16083335e6c2233099753b2a5bb912. Only the imports differ from the
 # source (this extension speaks websockets, not aiohttp: continuation_compat
 # gives the module aiohttp's names, CanonicalEvent, GatewayError and the relay
 # error mapping), plus black formatting. Fix the logic upstream and copy it
@@ -118,6 +118,34 @@ _NEVER_RETRY = frozenset(
     }
 )
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# The Router's closed error code set (relayapi.ErrorCodes). Only these name a
+# cause in events and errors: they reach integration logs.
+_RELAY_CODES = frozenset(
+    {
+        "authentication_failed",
+        "insufficient_credit",
+        "capability_unsupported",
+        "invalid_request",
+        "route_not_found",
+        "method_not_allowed",
+        "rate_limited",
+        "concurrency_exhausted",
+        "provider_error",
+        "provider_unavailable",
+        "relay_error",
+        "idempotency_conflict",
+        "request_in_progress",
+        "request_already_started",
+        "budget_exhausted",
+        "lease_expired",
+        "payload_too_large",
+        "unsupported_media",
+        "request_timeout",
+    }
+)
+# After a write timed out, the reader still takes what already arrived for
+# this long before it treats the socket as dropped.
+_DRAIN_SECONDS = 0.25
 _COMMIT_ID = re.compile(r"speko-c([0-9]+)")
 _EVENTS = {"transcript.delta", "transcript.final", "usage.updated"}
 _PUNCTUATION = "\"'.,;:!?()[]{}«»“”‘’…-"
@@ -317,8 +345,15 @@ class ContinuingSpeechSession:
         sample_rate: int,
         channels: int,
         limits: Limits | None = None,
+        exact_only: bool = False,
     ) -> None:
         self._dial, self._configure = dial, configure
+        # The default (the caller did not pass auto_reconnect): continue only
+        # a stream that has had covered_ms, an exact seam. Before that a drop
+        # fails the stream as a plain session's does.
+        self._exact_only = exact_only
+        # Some session of this stream has sent covered_ms.
+        self._exact_seen = False
         self._ws, self.metadata = websocket, metadata
         self._limits = limits or Limits()
         self._frame = 2 * channels
@@ -337,6 +372,10 @@ class ContinuingSpeechSession:
         self._commit_ids = ready.get("commit_ids") is True
         self._appended = 0
         self._delivered = 0
+        # End of the audio handed to the current socket: a final may
+        # acknowledge it before the write returns, or after the write failed
+        # past the handover. Reset when a new session is adopted.
+        self._writing = 0
         self._trim = 0
         self._exact = True
         # The current session has sent covered_ms.
@@ -389,6 +428,12 @@ class ContinuingSpeechSession:
         self._queue: deque[_Audio | _Commit] = deque()
         self._draining = False
         self._drainer: asyncio.Task[None] | None = None
+        # Set when a write on the current socket timed out.
+        self._write_dropped = asyncio.Event()
+        # What is left of the drain budget: only time the reader spends
+        # waiting on the socket counts, so app pauses never drop what
+        # already arrived, while a steady stream of frames still runs it out.
+        self._drain_left = _DRAIN_SECONDS
 
     @property
     def recovering(self) -> bool:
@@ -451,7 +496,10 @@ class ContinuingSpeechSession:
         self._drop_audio_before(cut)
 
     def _advance(self, position: int, *, exact: bool) -> None:
-        position = self._aligned(min(position, self._delivered))
+        # Audio being written counts: the provider acknowledged it.
+        position = self._aligned(
+            min(position, max(self._delivered, self._writing))
+        )
         if position > self._trim:
             self._trim = position
             self._drop_audio_before(position)
@@ -499,6 +547,7 @@ class ContinuingSpeechSession:
             return
         try:
             if isinstance(entry, _Audio):
+                self._writing = entry.end
                 await self._bounded(self._ws.send_bytes(entry.data))
                 self._delivered = entry.end
             elif entry.commit_id is None:
@@ -512,7 +561,9 @@ class ContinuingSpeechSession:
                     )
                 )
         except (ConnectionError, aiohttp.ClientError, RuntimeError):
+            # A drop: the reader takes what already arrived, then continues.
             self._live = False
+            self._write_dropped.set()
         except _TIMEOUTS:
             await self._write_timed_out()
 
@@ -522,7 +573,9 @@ class ContinuingSpeechSession:
         try:
             await self._bounded(self._ws.send_json(value))
         except (ConnectionError, aiohttp.ClientError, RuntimeError):
+            # A drop: the reader takes what already arrived, then continues.
             self._live = False
+            self._write_dropped.set()
         except _TIMEOUTS:
             await self._write_timed_out()
 
@@ -533,9 +586,11 @@ class ContinuingSpeechSession:
         return await asyncio.wait_for(operation, self._limits.write_timeout)
 
     async def _write_timed_out(self) -> None:
-        # A drop: close the socket so the reader sees it end and continues.
+        # A drop. The socket is not closed here: closing reads and discards
+        # what already arrived (a covered_ms, the relay's own error). The
+        # reader takes that first, then closes the socket and continues.
         self._live = False
-        await self._close_socket(self._ws)
+        self._write_dropped.set()
 
     async def _close_socket(
         self, websocket: aiohttp.ClientWebSocketResponse
@@ -726,12 +781,16 @@ class ContinuingSpeechSession:
             while True:
                 cause = "socket_closed"
                 relay_error: GatewayError | None = None
+                socket_error: BaseException | None = None
                 messages = self._ws.__aiter__()
                 try:
                     while True:
                         try:
-                            message = await messages.__anext__()
+                            message = await self._next_message(messages)
                         except StopAsyncIteration:
+                            break
+                        if message is None:
+                            # A write timed out and nothing more arrived.
                             break
                         if message.type is not aiohttp.WSMsgType.TEXT:
                             if message.type in (
@@ -746,18 +805,16 @@ class ContinuingSpeechSession:
                         payload = _payload(message.data)
                         kind = payload["type"]
                         if kind == "error":
-                            error = payload.get("error")
-                            error = error if isinstance(error, dict) else {}
-                            code = error.get("code")
-                            if (
-                                error.get("retryable") is True
-                                and code not in _NEVER_RETRY
-                            ):
-                                cause = str(code or "error")
-                                relay_error = _relay_error(payload)
+                            # The checked error: a raw code may be any JSON.
+                            relay_error = _relay_error(payload)
+                            code = relay_error.code
+                            if relay_error.relay_retryable and code not in _NEVER_RETRY:  # type: ignore[attr-defined]
+                                # Only a known code names the cause: it reaches
+                                # events and integration logs.
+                                cause = _cause(code)
                                 self._last_request_id = relay_error.request_id
                                 break
-                            raise _relay_error(payload)
+                            raise relay_error
                         if kind == "session.closed":
                             if not isinstance(payload.get("usage"), dict):
                                 raise GatewayError(
@@ -778,27 +835,89 @@ class ContinuingSpeechSession:
                             )
                         for event in self._on_event(kind, payload):
                             yield event
-                except (aiohttp.ClientError, ConnectionError, *_TIMEOUTS):
+                except (
+                    aiohttp.ClientError,
+                    ConnectionError,
+                    *_TIMEOUTS,
+                ) as error:
                     cause = "socket_error"
+                    socket_error = error
                 if self._closed:
                     return
+                if self._exact_only and not self._exact_seen:
+                    # Not exact: the drop ends the stream as on a plain
+                    # session, with its own error and no commit_failed. The
+                    # stream's own end (a write that cannot wait for a
+                    # replay, a closed client) still comes first.
+                    async with self._lock:
+                        pass
+                    if self._fatal is not None:
+                        raise self._fatal
+                    if self._client_closed:
+                        raise _client_closed_error()
+                    self._pending.clear()
+                    if relay_error is not None:
+                        raise relay_error
+                    if socket_error is not None:
+                        raise socket_error
+                    raise GatewayError(
+                        "Relay speech ended without final usage",
+                        retryable=False,
+                    )
                 async for event in self._recover(cause, relay_error):
                     yield event
         except Exception as error:
-            # Whatever ends the stream, every commit still waiting is answered.
+            # Whatever ends the stream, every commit still waiting is answered,
+            # except where the default ends a stream that is not exact: there
+            # the error alone ends it, as on a plain session.
             self._ended = True
-            for event in self._fail_pending(
-                str(getattr(error, "code", "") or "stream_failed")
-            ):
-                yield event
+            if not (self._exact_only and not self._exact_seen):
+                for event in self._fail_pending(
+                    str(getattr(error, "code", "") or "stream_failed")
+                ):
+                    yield event
             raise
         finally:
             await self.aclose()
 
+    async def _next_message(self, messages: Any) -> aiohttp.WSMessage | None:
+        """The next message; None once a write on this socket timed out and
+        the reader has waited _DRAIN_SECONDS in total for more."""
+        receive = asyncio.ensure_future(messages.__anext__())
+        try:
+            if not self._write_dropped.is_set():
+                dropped = asyncio.ensure_future(self._write_dropped.wait())
+                try:
+                    await asyncio.wait(
+                        {receive, dropped}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    dropped.cancel()
+            if not receive.done():
+                # One budget for the whole drain, not one per frame.
+                loop = asyncio.get_running_loop()
+                started = loop.time()
+                if self._drain_left > 0:
+                    await asyncio.wait({receive}, timeout=self._drain_left)
+                self._drain_left -= loop.time() - started
+        except BaseException:
+            receive.cancel()
+            raise
+        if not receive.done():
+            receive.cancel()
+            return None
+        return receive.result()
+
     def _on_event(
         self, kind: str, payload: dict[str, Any]
     ) -> list[CanonicalEvent]:
-        data = {key: value for key, value in payload.items() if key != "type"}
+        # commit_failed is the SDK's own marker, never the relay's: one sent by
+        # the relay could be logged or end an integration's stream.
+        data = {
+            key: value
+            for key, value in payload.items()
+            if key not in ("type", "commit_failed")
+        }
         if self._base and kind != "usage.updated":
             # A plain new session counts from 0: put its times on the stream's
             # timeline, as a continued session does itself.
@@ -818,6 +937,7 @@ class ContinuingSpeechSession:
     def _on_final(self, data: dict[str, Any]) -> list[CanonicalEvent]:
         events: list[CanonicalEvent] = []
         failed_commit = False
+        answered: _Commit | None = None
         commit_id = data.get("commit_id")
         if isinstance(commit_id, str):
             if commit_id in self._failing:
@@ -839,10 +959,7 @@ class ContinuingSpeechSession:
             if commit_id is None:
                 pass
             elif commit_id in self._pending:
-                commit = self._pending.pop(commit_id)
-                self._log = [
-                    entry for entry in self._log if entry is not commit
-                ]
+                answered = self._pending.pop(commit_id)
             elif self._ours(commit_id):
                 # Already answered or failed: the app never sees an id twice.
                 del data["commit_id"]
@@ -883,7 +1000,7 @@ class ContinuingSpeechSession:
             # audio after it is not closed yet, whatever finals say. Behind
             # the last final's end (beyond rounding) the seam rules take the
             # overlap, so the replay is not exact.
-            self._session_covered = True
+            self._session_covered = self._exact_seen = True
             position = self._position(covered)
             behind = (
                 self._final_end_ms is not None
@@ -897,11 +1014,35 @@ class ContinuingSpeechSession:
                 self._covered_boundary = covered
         else:
             covered = None
-            if not self._session_covered:
+            # A final with no words (the Router's empty answer to a commit)
+            # says nothing about what audio was heard: it keeps the point.
+            # In a covered stream only covered_ms moves it (a confirmed
+            # session's finals without it, before its first covered_ms, too).
+            if (
+                not self._session_covered
+                and not (self._exact_seen and self._confirmed)
+                and isinstance(text, str)
+                and _words(text)
+            ):
                 self._advance(overlap_start, exact=False)
                 if emitted:
                     # No covered_ms: audio up to the final's end is closed.
                     self._close(self._session_start_ms, emitted[-1]["end_ms"])
+        if answered is not None:
+            if (
+                self._exact_seen
+                and self._confirmed
+                and answered.position > self._trim
+            ):
+                # A covered stream: covered_ms has not reached the commit, so
+                # its audio is not closed (an empty answer says nothing). It
+                # stays in the log, without the answered id, until covered_ms
+                # passes it, so a replay keeps the turns apart.
+                answered.commit_id = None
+            else:
+                self._log = [
+                    entry for entry in self._log if entry is not answered
+                ]
         if self._hole_end_ms is not None and (
             (
                 emitted
@@ -1367,7 +1508,7 @@ class ContinuingSpeechSession:
                     await self._pause()
                     continue
                 except DialRefused as refusal:
-                    cause = refusal.code
+                    cause = _cause(refusal.code)
                     if (
                         isinstance(refusal.error, GatewayError)
                         and refusal.error.request_id
@@ -1384,7 +1525,7 @@ class ContinuingSpeechSession:
                         self._attempts -= 1
                         key = str(uuid.uuid4())
                     elif refusal.code in _NEVER_RETRY or not refusal.retryable:
-                        raise self._give_up(refusal.code) from None
+                        raise self._give_up(cause) from None
                     else:
                         key = str(uuid.uuid4())
                     await self._pause()
@@ -1503,10 +1644,12 @@ class ContinuingSpeechSession:
                 # fail those commits and send their markers without ids.
                 events.extend(self._fail_pending("commit_ids_not_echoed"))
             self._ws, self._live = websocket, True
+            self._write_dropped.clear()
+            self._drain_left = _DRAIN_SECONDS
             self._confirmed = confirmed
             self._session_start_ms = self._ms(start)
             self._base = 0 if confirmed else start
-            self._delivered = start
+            self._delivered = self._writing = start
             self.metadata = {
                 **self.metadata,
                 "request_id": ready["request_id"],
@@ -1605,7 +1748,8 @@ class ContinuingSpeechSession:
                 if isinstance(first, _Audio):
                     sent = len(first.data)
             if not self._live:
-                await self._close_socket(websocket)
+                # The reader takes what already arrived on this socket, then
+                # closes it: closing here would discard that.
                 return events
             self._draining = True
             self._drainer = loop.create_task(
@@ -1614,8 +1758,18 @@ class ContinuingSpeechSession:
             )
         kind = "session.continued" if confirmed else "session.restarted"
         data: dict[str, Any] = {
-            "request_id": ready["request_id"],
-            "route": dict(ready["route"]),
+            "request_id": (
+                ready["request_id"]
+                if _REQUEST_ID.fullmatch(ready["request_id"])
+                else ""
+            ),
+            # Only what admission checked against the request: region and
+            # attempt_id are free-form Router text that integrations log.
+            "route": {
+                name: ready["route"][name]
+                for name in ("provider", "model")
+                if isinstance(ready["route"].get(name), str)
+            },
             "replayed_ms": replayed_ms,
         }
         if confirmed:
@@ -1665,6 +1819,10 @@ def _payload(raw: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or not isinstance(value.get("type"), str):
         raise GatewayError("Relay speech protocol failed", retryable=False)
     return value
+
+
+def _cause(code: str) -> str:
+    return code if code in _RELAY_CODES else "error"
 
 
 def _relay_error(payload: dict[str, Any]) -> GatewayError:

@@ -206,45 +206,23 @@ class ContinuingStream:
         return self.session.commit_ids
 
     def _wrap_finals(self) -> None:
-        """The only change to the vendored session's behaviour: two steps
-        before it reads a final, both on its own state.
+        """The only change to the vendored session's behaviour: one step
+        before it reads a final, on its own state.
 
-        - covered_ms may pass the last completed write while the next write
-          is still on the wire. The session caps its replay point at
-          completed writes, so a drop then would replay audio the final
-          already closed and report a seam over words already emitted. The
-          provider got that audio: it counts as delivered, up to the end of
-          the write in flight, or of the write that failed on that socket
-          (the final can be read after the failure).
-        - A final that answers a commit whose audio partly fell out of the
-          log is held back whole by the session. Its words are past the lost
-          span (reported as a session.gap) and are the transcript: the
-          commit still fails, and the final goes on without its id.
+        A final that answers a commit whose audio partly fell out of the log
+        is held back whole by the session. Its words are past the lost span
+        (reported as a session.gap) and are the transcript: the commit still
+        fails, and the final goes on without its id.
         """
         session = self.session
         on_final = session._on_final  # pylint: disable=protected-access
 
         def wrapped(data: dict[str, Any]) -> list[Any]:
-            self._acknowledge_in_flight(data)
             return self._unfail(data) + on_final(data)
 
         session._on_final = wrapped  # pylint: disable=protected-access
 
     # pylint: disable=protected-access
-    def _acknowledge_in_flight(self, data: dict[str, Any]) -> None:
-        session = self.session
-        covered = data.get("covered_ms")
-        writing = getattr(session._ws, "writing", 0)
-        if not (
-            session._confirmed
-            and writing
-            and type(covered) is int
-            and covered >= 0
-        ):
-            return
-        reach = min(session._position(covered), session._delivered + writing)
-        session._delivered = max(session._delivered, reach)
-
     def _unfail(self, data: dict[str, Any]) -> list[Any]:
         session = self.session
         commit_id = data.get("commit_id")

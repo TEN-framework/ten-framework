@@ -231,7 +231,7 @@ async def test_covered_ms_over_a_write_in_flight_moves_the_replay_point():
     session._delivered = ms(100)
     session._appended = ms(200)
     # The second 100 ms is on the wire when its final arrives.
-    session._ws.writing = ms(100)
+    session._writing = ms(200)
     session._on_final({"text": "w2", "covered_ms": 200})
     assert session._trim == ms(200)
     await session.aclose()

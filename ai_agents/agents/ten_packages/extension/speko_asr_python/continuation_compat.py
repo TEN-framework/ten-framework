@@ -65,15 +65,9 @@ class ClientWebSocketResponse:
         # Set when the peer ended the socket with a complete close handshake
         # (ConnectionClosedOK) before this side closed it or failed a write.
         self.clean_close = False
-        # Bytes of the audio write on the wire, 0 after a write completes. A
-        # failed write keeps its size: the socket may still have delivered
-        # it, and a final read after the failure may cover it (see stream.py).
-        self.writing = 0
 
     async def send_bytes(self, data: bytes) -> None:
-        self.writing = len(data)
         await self._send(data)
-        self.writing = 0
 
     async def _send(self, data: bytes) -> None:
         try:
@@ -166,6 +160,9 @@ class GatewayError(RuntimeError):
         self.retryable = retryable
         self.request_id = request_id
         self.status = status
+        # The relay's own retry hint (relay_speech._error sets it on relay
+        # errors): what the continuation module reads to dial again.
+        self.relay_retryable = False
 
 
 def relay_error(payload: dict[str, Any]) -> GatewayError:
@@ -173,9 +170,13 @@ def relay_error(payload: dict[str, Any]) -> GatewayError:
     value = payload.get("error", payload)
     value = value if isinstance(value, dict) else {}
     code = value.get("code", "")
-    if not isinstance(code, str) or not re.fullmatch(
-        r"[A-Za-z0-9_.-]{1,128}", code
-    ):
+    # Only the Router's closed code set passes (as relay_speech._error): the
+    # code reaches logs, so unknown text never does.
+    from .continuation import (
+        _RELAY_CODES,
+    )  # pylint: disable=import-outside-toplevel
+
+    if not isinstance(code, str) or code not in _RELAY_CODES:
         code = ""
     request_id = value.get("request_id", "")
     if not isinstance(request_id, str) or not re.fullmatch(
@@ -190,4 +191,7 @@ def relay_error(payload: dict[str, Any]) -> GatewayError:
         request_id=request_id,
         retryable=value.get("retryable") is True,
     )
+    # The relay's own hint, which the continuation module reads to decide on
+    # a new session (relay_speech._error sets the same attribute).
+    error.relay_retryable = value.get("retryable") is True
     return error
