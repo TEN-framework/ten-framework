@@ -291,6 +291,12 @@ class SpekoASRClient:
         return self.stream is not None
 
     @property
+    def plain_like(self) -> bool:
+        """The stream ends as a plain session would ("auto" before
+        covered_ms): sends, commits and answers follow the plain rules."""
+        return self.stream is not None and self.stream.ends_like_plain
+
+    @property
     def recovering(self) -> bool:
         """The continuing stream is between a drop and catching up."""
         return self.stream is not None and self.stream.recovering
@@ -498,10 +504,21 @@ class SpekoASRClient:
                 "relay_error", "Speko ASR session is not ready", retryable=True
             )
         if self.stream is not None:
+            stream = self.stream
             try:
-                await self.stream.send_audio(audio)
+                await stream.send_audio(audio)
             except GatewayError as error:
                 raise await self._stream_failure(error) from error
+            if self.plain_like:
+                if not stream.live:
+                    # The write failed or timed out, which on a plain
+                    # socket raises: later audio waits for a new session.
+                    raise SpekoRouterError(
+                        "relay_error",
+                        "Speko ASR session send failed",
+                        retryable=True,
+                    )
+                stream.ledger.counted()
         else:
             await self._ws.send(audio)
         if audio:
@@ -544,22 +561,42 @@ class SpekoASRClient:
             )
         if not self._audio_since_commit:
             return
-        if self.stream is not None:
+        if self.stream is not None and not self.plain_like:
             await self._commit_stream()
             return
-        pending = _PendingCommit(uuid.uuid4().hex, context)
-        self._pending_commits[pending.commit_id] = pending
-        try:
-            await self._ws.send(
-                json.dumps(
-                    {"type": "input.commit", "commit_id": pending.commit_id},
-                    separators=(",", ":"),
+        if self.stream is not None:
+            # Run as a plain session: the stream logs the commit, and its
+            # answer is paired here as on a plain socket.
+            try:
+                commit_id, _ = await self.stream.commit()
+            except GatewayError as error:
+                raise await self._stream_failure(error) from error
+            if commit_id is None:
+                raise SpekoRouterError(
+                    "relay_error",
+                    "Speko ASR stream sent no commit id",
+                    retryable=True,
                 )
-            )
-        except BaseException:
-            # Never sent, so the Router owes it no answer.
-            del self._pending_commits[pending.commit_id]
-            raise
+            self.stream.ledger.forget(commit_id)
+            pending = _PendingCommit(commit_id, context)
+            self._pending_commits[pending.commit_id] = pending
+        else:
+            pending = _PendingCommit(uuid.uuid4().hex, context)
+            self._pending_commits[pending.commit_id] = pending
+            try:
+                await self._ws.send(
+                    json.dumps(
+                        {
+                            "type": "input.commit",
+                            "commit_id": pending.commit_id,
+                        },
+                        separators=(",", ":"),
+                    )
+                )
+            except BaseException:
+                # Never sent, so the Router owes it no answer.
+                del self._pending_commits[pending.commit_id]
+                raise
         self._audio_since_commit = False
         try:
             await asyncio.wait_for(
@@ -694,6 +731,10 @@ class SpekoASRClient:
                 raise refusal
         elif kind in {"usage.updated", "session.closed"}:
             self.usage = dict(event.get("usage") or {})
+        elif kind == "transcript.final" and self._pending_commits:
+            # Commits made while the stream ran as a plain session.
+            await self._deliver_final(event)
+            return
         await self.on_event(event)
 
     async def _on_stream_end(self, error: BaseException | None) -> None:
@@ -704,6 +745,7 @@ class SpekoASRClient:
             failure = _plain_end_error(error, stream.socket_closed_cleanly)
             self._failure = failure
             self._ready = False
+            self._fail_pending_commits(failure)
             if not self._closing or failure is not None:
                 await self.on_disconnect(failure)
             return
@@ -742,36 +784,43 @@ class SpekoASRClient:
                     await self.on_event(event)
                     break
 
-                pending = None
                 if event_type == "transcript.final":
-                    pending = self._answered_commit(event)
-                    if pending is not None and pending.abandoned:
-                        event = {**event, LATE_COMMIT_CONTEXT: pending.context}
-                # Deliver before answering: the finalize must not complete
-                # ahead of the final that answers it.
+                    await self._deliver_final(event)
+                    continue
                 await self.on_event(event)
-                if pending is not None and not pending.answered.done():
-                    pending.answered.set_result(None)
         except SpekoRouterError as caught:
             error = caught
         except Exception as caught:  # pragma: no cover - transport-specific
             error = SpekoRouterError("relay_error", str(caught), retryable=True)
         finally:
             self._ready = False
-            pending_commits = list(self._pending_commits.values())
-            self._pending_commits.clear()
-            for pending in pending_commits:
-                if not pending.answered.done():
-                    pending.answered.set_exception(
-                        error
-                        or SpekoRouterError(
-                            "relay_error",
-                            "Speko ASR session closed before final transcript",
-                            retryable=True,
-                        )
-                    )
+            self._fail_pending_commits(error)
             if not self._closing or error is not None:
                 await self.on_disconnect(error)
+
+    async def _deliver_final(self, event: dict[str, Any]) -> None:
+        """A final, paired with the commit it answers. Deliver before
+        answering: the finalize must not complete ahead of its final."""
+        pending = self._answered_commit(event)
+        if pending is not None and pending.abandoned:
+            event = {**event, LATE_COMMIT_CONTEXT: pending.context}
+        await self.on_event(event)
+        if pending is not None and not pending.answered.done():
+            pending.answered.set_result(None)
+
+    def _fail_pending_commits(self, error: BaseException | None) -> None:
+        pending_commits = list(self._pending_commits.values())
+        self._pending_commits.clear()
+        for pending in pending_commits:
+            if not pending.answered.done():
+                pending.answered.set_exception(
+                    error
+                    or SpekoRouterError(
+                        "relay_error",
+                        "Speko ASR session closed before final transcript",
+                        retryable=True,
+                    )
+                )
 
     def _answered_commit(self, event: dict[str, Any]) -> _PendingCommit | None:
         """The commit this final answers, or None for the provider's own."""

@@ -3,6 +3,7 @@ SpekoASRClient, real TEN reporting, and the fake relay of test_continuation."""
 
 import asyncio
 import json
+import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1714,20 +1715,7 @@ async def run_drop_without_covered_ms(continuation):
         await asyncio.sleep(0.2)
         await ext.stop_connection()
     configures = [json.loads(dial.configure) for dial in fake.dials]
-    seen = [
-        (
-            name,
-            payload.get("text"),
-            payload.get("final"),
-            payload.get("status"),
-            (payload.get("vendor_info") or {}).get("code"),
-            payload.get("module"),
-            payload.get("code"),
-        )
-        for name, payload in events
-        if name in {"asr_result", "error", "asr_finalize_end"}
-        or name.startswith("connection")
-    ]
+    seen = project(events)
     return configures, seen
 
 
@@ -1785,3 +1773,194 @@ def test_an_unknown_continuation_value_is_refused():
     )
     with pytest.raises(ValueError):
         config.update_params()
+
+
+def project(events):
+    """What TEN got, comparable across runs: result ids as their order of
+    first use, times, sessions, metric names, errors and statuses."""
+    ids: dict[str, int] = {}
+    seen = []
+    for name, payload in events:
+        if name == "asr_result":
+            seen.append(
+                (
+                    name,
+                    payload["text"],
+                    payload["final"],
+                    payload["start_ms"],
+                    payload["duration_ms"],
+                    ids.setdefault(payload["id"], len(ids)),
+                    (payload.get("metadata") or {}).get("session_id"),
+                )
+            )
+        elif name == "metrics":
+            seen.append((name, tuple(sorted(payload.get("metrics", {})))))
+        elif name in {"error", "asr_finalize_end"} or name.startswith(
+            "connection"
+        ):
+            seen.append(
+                (
+                    name,
+                    (payload.get("vendor_info") or {}).get("code"),
+                    payload.get("code"),
+                    payload.get("finalize_id"),
+                )
+            )
+    return seen
+
+
+async def run_untimed_turns(continuation):
+    # No covered_ms and no word times: the first turn is silence answered
+    # with an empty final, the second is words answered untimed.
+    fake = FakeRelay(final_every=1000, timed=False, covered=False)
+    async with relay(fake) as origin:
+        ext, events = extension(origin, continuation=continuation)
+        await ext.start_connection()
+        # Paced, so each interim is read after its own frame in both modes.
+        for _ in range(10):
+            await ext.send_audio(frame(block(0)), "s")
+            await asyncio.sleep(0.02)
+        await ext.on_data(ext.ten_env, finalize_data("one"))
+        for value in range(1, 11):
+            await ext.send_audio(frame(block(value)), "s")
+            await asyncio.sleep(0.02)
+        await ext.on_data(ext.ten_env, finalize_data("two"))
+        await asyncio.sleep(0.1)
+        await ext.stop_connection()
+    return project(events)
+
+
+@pytest.mark.asyncio
+async def test_auto_before_covered_ms_times_an_untimed_turn_like_false():
+    plain = await run_untimed_turns(False)
+    auto = await run_untimed_turns("auto")
+    assert auto == plain
+    second = [r for r in plain if r[0] == "asr_result" and r[2]][-1]
+    assert (second[3], second[4]) == (1000, 1000)
+
+
+class LateRelay:
+    """Answers the first commit only once the next turn's audio comes: after
+    that turn's first interim."""
+
+    def __init__(self) -> None:
+        self.dials: list[dict] = []
+
+    async def handle(self, request) -> None:
+        ws = test_continuation.web.WebSocketResponse()
+        await ws.prepare(request)
+        configure = json.loads((await ws.receive()).data)
+        self.dials.append(configure)
+        ready = {
+            "type": "session.ready",
+            "request_id": "req_0",
+            "route": {"provider": "fixture", "model": "fixture-model"},
+            "commit_ids": True,
+        }
+        if isinstance(configure.get("continuation"), dict):
+            ready["continuation"] = True
+        await ws.send_json(ready)
+        words: list[str] = []
+        held = None
+        commits = 0
+        async for message in ws:
+            if isinstance(message.data, bytes):
+                value = struct.unpack("<h", message.data[:2])[0]
+                words.append(f"w{value}")
+                await ws.send_json(
+                    {"type": "transcript.delta", "text": " ".join(words)}
+                )
+                if held is not None:
+                    await ws.send_json(held)
+                    held = None
+                continue
+            control = json.loads(message.data)
+            if control["type"] != "input.commit":
+                continue
+            commits += 1
+            final = {
+                "type": "transcript.final",
+                "text": " ".join(words),
+                "commit_id": control.get("commit_id"),
+            }
+            words = []
+            if commits == 1:
+                held = final
+            else:
+                await ws.send_json(final)
+
+
+async def run_late_answer(continuation):
+    fake = LateRelay()
+    async with relay(fake) as origin:
+        ext, events = extension(
+            origin, continuation=continuation, finalize_timeout_sec=0.3
+        )
+        await ext.start_connection()
+        await ext.send_audio(frame(block(1)), "s")
+        await ext.on_data(ext.ten_env, finalize_data("one"))
+        await ext.send_audio(frame(block(2)), "s")
+        await asyncio.sleep(0.1)
+        await ext.on_data(ext.ten_env, finalize_data("two"))
+        await asyncio.sleep(0.1)
+        await ext.stop_connection()
+    return project(events)
+
+
+@pytest.mark.asyncio
+async def test_auto_before_covered_ms_reports_a_late_answer_like_false():
+    plain = await run_late_answer(False)
+    auto = await run_late_answer("auto")
+    assert auto == plain
+    results = [r for r in plain if r[0] == "asr_result"]
+    # The late w1 keeps turn one's id; w2's interim and final share one.
+    late = [r for r in results if r[1] == "w1" and r[2]]
+    w2 = [r for r in results if r[1] == "w2"]
+    assert late[0][5] == results[0][5]
+    assert w2[0][5] == w2[-1][5] != late[0][5]
+
+
+@pytest.mark.asyncio
+async def test_auto_keeps_frames_offered_while_a_timed_out_socket_drains(
+    monkeypatch,
+):
+    from websockets.asyncio.client import ClientConnection
+
+    from speko_asr_python import client as client_module
+    from speko_asr_python.continuation import Limits
+
+    monkeypatch.setattr(
+        client_module,
+        "Limits",
+        lambda **kwargs: Limits(**{**kwargs, "write_timeout": 0.2}),
+    )
+    original = ClientConnection.send
+    writes = []
+
+    async def hanging_send(self, message, *args, **kwargs):
+        if isinstance(message, bytes):
+            writes.append(len(message))
+            if len(writes) == 2:
+                await asyncio.Event().wait()
+        await original(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(ClientConnection, "send", hanging_send)
+    fake = FakeRelay(final_every=1, covered=False)
+    async with relay(fake) as origin:
+        ext, events = extension(origin, continuation="auto")
+        ext.RECONNECT_DELAYS = (0.05,)
+        await ext.start_connection()
+        for value in range(1, 6):
+            # Block 2's write hangs; 3-5 come while the socket drains.
+            await ext._handle_audio_frame(
+                ext.ten_env, session_frame(block(value), "s")
+            )
+        await wait_until(lambda: len(fake.dials) == 2 and ext.is_connected())
+        while not ext.audio_frames_queue.empty():
+            held = ext.audio_frames_queue.get_nowait()
+            await ext._handle_audio_frame(ext.ten_env, held)
+        await asyncio.sleep(0.3)
+        await ext.stop_connection()
+    words = final_words(events)
+    assert {"w3", "w4", "w5"} <= set(words), words
+    assert not gap_errors(events)

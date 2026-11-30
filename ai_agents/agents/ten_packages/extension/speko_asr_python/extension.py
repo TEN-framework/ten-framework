@@ -63,8 +63,11 @@ MAX_ENDED_SESSIONS = 64
 
 
 def _continuing(client: Any) -> bool:
-    """A continuing stream carries the client's session."""
-    return isinstance(getattr(client, "stream", None), ContinuingStream)
+    """A continuing stream carries the client's session, and it continues a
+    drop. A stream that would end as a plain session ("auto" before
+    covered_ms) is run as one: the plain path keeps its turns."""
+    stream = getattr(client, "stream", None)
+    return isinstance(stream, ContinuingStream) and not stream.ends_like_plain
 
 
 def _safe_field(value: Any) -> str:

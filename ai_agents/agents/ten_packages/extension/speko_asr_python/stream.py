@@ -77,9 +77,15 @@ class StreamLedger:
         self.sent = max(self.sent, min(position, self.accepted))
 
     def take_sent(self) -> int:
-        """Bytes newly sent since the last call."""
-        new, self._taken = self.sent - self._taken, self.sent
+        """Bytes newly sent since the last call (or since counted())."""
+        new = max(0, self.sent - self._taken)
+        self._taken = max(self._taken, self.sent)
         return new
+
+    def counted(self) -> None:
+        """The owner counted all accepted audio as sent itself (a stream run
+        as a plain session): take_sent() never reports it again."""
+        self._taken = max(self._taken, self.accepted)
 
     def unsent(self) -> int:
         """Bytes accepted that no provider got (final once the stream ends)."""
@@ -204,6 +210,12 @@ class ContinuingStream:
     @property
     def commit_ids(self) -> bool:
         return self.session.commit_ids
+
+    @property
+    def live(self) -> bool:
+        """The current socket takes writes: no drop is pending."""
+        # pylint: disable-next=protected-access
+        return self.session._live and not self.session.recovering
 
     @property
     def socket_closed_cleanly(self) -> bool:

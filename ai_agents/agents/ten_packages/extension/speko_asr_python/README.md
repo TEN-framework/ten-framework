@@ -96,9 +96,11 @@ the plain reconnect behaviour.
 
 `"auto"` follows the gateway default: a stream continues only when it is
 exact, that is when a final carried `covered_ms` before the drop (today only
-Deepgram Listen mono PCM sends it). Before that, a drop ends the stream as a
-plain session's does: the same disconnect or error, a fresh session, and no
-`session_gap`. `true` continues every stream the Router confirms, including
+Deepgram Listen mono PCM sends it). Until then the stream runs as a plain session:
+audio, commits, late answers, turn boundaries and a session change follow the
+plain rules, a send on a socket that failed or timed out raises (later audio
+waits in TEN's buffer for a new session), and a drop gives the same
+disconnect or error as `false`, a fresh session and no `session_gap`. `true` continues every stream the Router confirms, including
 ones without `covered_ms`, where a seam is judged from the words.
 
 - `continuation.py` is the Speko gateway's continuation client, vendored
