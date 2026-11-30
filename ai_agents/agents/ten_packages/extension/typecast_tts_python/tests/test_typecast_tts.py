@@ -178,6 +178,38 @@ def test_client_maps_vendor_errors(error, expected_event):
     assert events == [(str(error).encode(), expected_event)]
 
 
+def test_client_error_that_quotes_the_response_is_not_repeated():
+    """A non-API failure (e.g. validation of a malformed response) can quote
+    the response; neither the log nor the emitted error may repeat it."""
+    config = TypecastTTSConfig(params={"api_key": "key", "voice_id": "voice"})
+    config.update_params()
+    ten_env = MagicMock()
+    client = TypecastTTSClient(config, ten_env)
+
+    async def failing_stream(request, chunk_size):
+        raise ValueError("input_value='SPOKEN-WORD' is not a valid alignment")
+        yield b""  # pragma: no cover
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.text_to_speech_stream = failing_stream
+
+    async def collect():
+        with patch(
+            "typecast_tts_python.typecast_tts.AsyncTypecast",
+            return_value=mock_sdk,
+        ):
+            return [event async for event in client.get("hello", "request-id")]
+
+    events = asyncio.run(collect())
+    assert [event for _, event in events] == [TTS2HttpResponseEventType.ERROR]
+    assert b"SPOKEN-WORD" not in events[0][0]
+    assert b"ValueError" in events[0][0]
+    logged = " ".join(str(c) for c in ten_env.log_error.call_args_list)
+    assert "SPOKEN-WORD" not in logged
+
+
 class TypecastTTSExtensionTester(AsyncExtensionTester):
     def __init__(self):
         super().__init__()

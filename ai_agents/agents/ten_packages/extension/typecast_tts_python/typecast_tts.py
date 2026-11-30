@@ -154,8 +154,16 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 )
                 yield None, TTS2HttpResponseEventType.END
 
-        except Exception as e:
-            error_message = str(e)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # A Typecast API error carries the vendor's own message. Anything
+            # else (a response that fails validation, a decode error) can quote
+            # the response, which holds the spoken text, so only its type goes
+            # out.
+            error_message = (
+                str(e)
+                if isinstance(e, TypecastError)
+                else f"Typecast response could not be read ({type(e).__name__})"
+            )
             self.ten_env.log_error(
                 f"vendor_error: {error_message} for request_id: {request_id}",
                 category=LOG_CATEGORY_VENDOR,
