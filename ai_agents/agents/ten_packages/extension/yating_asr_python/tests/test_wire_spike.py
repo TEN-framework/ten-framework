@@ -85,3 +85,31 @@ async def test_live_gate_rejects_unverifiable_raw_pcm_before_reading_key(
     )()
 
     assert await wire_spike._run(args) == 2
+
+
+@pytest.mark.asyncio
+async def test_missing_api_key_error_does_not_log_credential_source(
+    tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "taiwanese.wav"
+    _write_wav(path)
+    secret_env_name = "YATING_TEST_PRIVATE_CREDENTIAL"
+    monkeypatch.delenv(secret_env_name, raising=False)
+    args = type(
+        "Args",
+        (),
+        {
+            "audio": path,
+            "api_key_env": secret_env_name,
+            "connect_timeout": 15.0,
+            "finalize_timeout": 15.0,
+            "confirm_live": True,
+            "expected_keyword": ["南投"],
+        },
+    )()
+
+    assert await wire_spike._run(args) == 2
+    captured = capsys.readouterr()
+    assert "missing required API key environment variable" in captured.err
+    assert secret_env_name not in captured.out
+    assert secret_env_name not in captured.err

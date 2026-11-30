@@ -1099,7 +1099,7 @@ extension；不能只在程式碼裡加入無文件的特殊判斷。
 
 截至 2026-11-28，驗證狀態如下：
 
-- Extension-local clean-checkout suite：41 passed、2 skipped；HTTP/WebSocket
+- Extension-local clean-checkout suite：42 passed、2 skipped；HTTP/WebSocket
   皆為 mock，包含真實 `AsyncExtensionTester` runtime path。兩個 skip 是明確
   opt-in 的 live service case 與未提交本機 WAV 才執行的 cadence case。
 - 台語 live acceptance：16 kHz mono PCM16 新聞音訊使用
@@ -1199,3 +1199,15 @@ Docker examples、from-scratch platforms 與另一個自動 review。文件更�
 3. 等待 requested reviewers；目前沒有 reviewer comment 或 change request。
 4. 自動 review 的 fork permission failure 應由 upstream maintainer 處理，
    不以修改 extension 或重跑 Yating 規避。
+
+### 20.5 2026-11-30 CodeQL remediation
+
+CodeQL 對 wire probe 的 missing-credential error 提出 clear-text sensitive
+information finding。原始程式只輸出 `args.api_key_env` 的環境變數名稱，沒有
+輸出該變數內容或 API key；但 credential source 名稱不影響除錯，因此改成
+固定訊息，完全移除 tainted argument 到 stderr 的資料流。
+
+新增 regression test 驗證 missing-key 路徑不會在 stdout 或 stderr 出現自訂
+credential source 名稱。驗證結果：targeted wire-spike tests 7 passed；完整
+extension-local offline suite 42 passed、2 skipped。測試 runner 已移除 API key
+與 live opt-in，這次 remediation 沒有呼叫 Yating。

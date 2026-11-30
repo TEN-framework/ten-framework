@@ -255,7 +255,7 @@ async def _run(args: argparse.Namespace) -> int:
     api_key = os.environ.get(args.api_key_env, "").strip()
     if not api_key:
         print(
-            f"missing API key environment variable: {args.api_key_env}",
+            "missing required API key environment variable",
             file=sys.stderr,
         )
         return 2
