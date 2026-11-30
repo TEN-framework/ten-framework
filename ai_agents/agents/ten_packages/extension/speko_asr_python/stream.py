@@ -205,6 +205,19 @@ class ContinuingStream:
     def commit_ids(self) -> bool:
         return self.session.commit_ids
 
+    @property
+    def socket_closed_cleanly(self) -> bool:
+        """The current socket ended with a complete close handshake."""
+        websocket = self.session._ws  # pylint: disable=protected-access
+        return getattr(websocket, "clean_close", False) is True
+
+    @property
+    def ends_like_plain(self) -> bool:
+        """A drop ends this stream as a plain session's: continuation only
+        for exact streams ("auto"), and no session sent covered_ms yet."""
+        # pylint: disable-next=protected-access
+        return self.session._exact_only and not self.session._exact_seen
+
     def _wrap_finals(self) -> None:
         """The only change to the vendored session's behaviour: one step
         before it reads a final, on its own state.

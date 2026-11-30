@@ -18,6 +18,9 @@ VALUES = list(range(1, 41))  # 4 s, 40 distinct words
 
 
 def extension(origin, **params):
+    # These cases test continuation itself: on from the first byte, not only
+    # once covered_ms has made the stream exact ("auto").
+    params.setdefault("continuation", True)
     ext = SpekoASRExtension("speko")
     ext.config = SpekoASRConfig(
         api_key="test-secret-key-long", base_url=origin, **params
@@ -1685,3 +1688,100 @@ async def test_a_409_on_the_last_continuation_attempt_spends_no_extra_budget(
         await ext.stop_connection()
     assert ext._permanent_error.code == "retry_exhausted"
     assert len(opened) == 4, len(opened)
+
+
+async def run_drop_without_covered_ms(continuation):
+    """A relay that never sends covered_ms drops after its second final."""
+    fake = FakeRelay(
+        final_every=1,
+        covered=False,
+        drop=lambda conn, event, info: conn == 0
+        and event == "final"
+        and info == 2,
+    )
+    async with relay(fake) as origin:
+        ext, events = extension(origin, continuation=continuation)
+        ext.RECONNECT_DELAYS = (0.05,)
+        await ext.start_connection()
+        for value in range(1, 6):
+            await ext.send_audio(frame(block(value)), "s")
+            await asyncio.sleep(0.15)
+        await wait_until(lambda: len(fake.dials) == 2 and ext.is_connected())
+        for value in range(6, 9):
+            await ext.send_audio(frame(block(value)), "s")
+            await asyncio.sleep(0.05)
+        await ext.on_data(ext.ten_env, finalize_data("end"))
+        await asyncio.sleep(0.2)
+        await ext.stop_connection()
+    configures = [json.loads(dial.configure) for dial in fake.dials]
+    seen = [
+        (
+            name,
+            payload.get("text"),
+            payload.get("final"),
+            payload.get("status"),
+            (payload.get("vendor_info") or {}).get("code"),
+            payload.get("module"),
+            payload.get("code"),
+        )
+        for name, payload in events
+        if name in {"asr_result", "error", "asr_finalize_end"}
+        or name.startswith("connection")
+    ]
+    return configures, seen
+
+
+@pytest.mark.asyncio
+async def test_auto_without_covered_ms_drops_like_continuation_off():
+    plain_configures, plain = await run_drop_without_covered_ms(False)
+    auto_configures, auto = await run_drop_without_covered_ms("auto")
+    # Same TEN output: the drop starts a fresh session, as with false.
+    assert auto == plain
+    assert len(auto_configures) == len(plain_configures) == 2
+    # The ask still goes out, but the second session continues nothing.
+    assert [c.get("continuation") for c in auto_configures] == [{}, {}]
+    assert "continuation" not in plain_configures[0]
+
+
+@pytest.mark.asyncio
+async def test_auto_with_covered_ms_continues():
+    fake = FakeRelay(
+        final_every=1,
+        drop=lambda conn, event, info: conn == 0
+        and event == "final"
+        and info == 2,
+    )
+    async with relay(fake) as origin:
+        ext, events = extension(origin, continuation="auto")
+        ext.RECONNECT_DELAYS = (0.05,)
+        await ext.start_connection()
+        for value in range(1, 4):
+            await ext.send_audio(frame(block(value)), "s")
+            await asyncio.sleep(0.15)
+        await wait_until(lambda: len(fake.dials) == 2 and ext.is_connected())
+        await asyncio.sleep(0.3)
+        await ext.stop_connection()
+    second = json.loads(fake.dials[1].configure)["continuation"]
+    assert second.get("audio_offset_ms") == 2 * BLOCK_MS
+    assert final_words(events) == ["w1", "w2", "w3"]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "auto"), ("auto", "auto"), (True, True), (False, False)],
+)
+def test_continuation_param_is_auto_true_or_false(value, expected):
+    params = {"api_key": "test-secret-key-long"}
+    if value is not None:
+        params["continuation"] = value
+    config = SpekoASRConfig(params=params)
+    config.update_params()
+    assert config.continuation == expected
+
+
+def test_an_unknown_continuation_value_is_refused():
+    config = SpekoASRConfig(
+        params={"api_key": "test-secret-key-long", "continuation": "sometimes"}
+    )
+    with pytest.raises(ValueError):
+        config.update_params()

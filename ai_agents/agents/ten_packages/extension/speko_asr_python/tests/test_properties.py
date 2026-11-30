@@ -328,6 +328,8 @@ async def _drive(relay, faults, origin, schedule, stop_early) -> None:
             "finalize_timeout_sec": 0.4,
             "ready_timeout_sec": 2.0,
             "max_reconnect_attempts": MAX_ATTEMPTS,
+            # Continuation mechanics from the first byte, covered_ms or not.
+            "continuation": True,
         },
     )
     ext.config.update_params()

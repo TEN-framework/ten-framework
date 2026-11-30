@@ -119,6 +119,30 @@ def _gives_up(code: str, retryable: bool) -> bool:
     )
 
 
+def _plain_end_error(
+    error: BaseException, clean: bool
+) -> SpekoRouterError | None:
+    """A drop of a stream that was not continued, as the plain session reports
+    it: a clean close is no error, the Router's error keeps its code and
+    retry hint, and anything else is a retryable relay_error."""
+    code = _safe_code(getattr(error, "code", ""))
+    if isinstance(error, GatewayError) and code:
+        request_id = getattr(error, "request_id", "")
+        return SpekoRouterError(
+            code,
+            f"Speko Router error ({code})",
+            retryable=getattr(error, "relay_retryable", False) is True,
+            request_id=request_id if isinstance(request_id, str) else "",
+        )
+    if isinstance(error, GatewayError) and clean:
+        return None
+    return SpekoRouterError(
+        "relay_error",
+        "Speko ASR session closed before final transcript",
+        retryable=True,
+    )
+
+
 def _stream_error(error: BaseException) -> SpekoRouterError:
     """Why a continuing stream ended, without the Router's own words."""
     if isinstance(error, SpekoRouterError):
@@ -208,7 +232,7 @@ class SpekoASRClient:
         finalize_timeout_sec: float,
         on_event: EventHandler,
         on_disconnect: DisconnectHandler,
-        continuation: bool = False,
+        continuation: bool | str = False,
         before_redial: Callable[[], Awaitable[None]] | None = None,
         sample_rate: int = 16000,
         channels: int = 1,
@@ -368,6 +392,9 @@ class SpekoASRClient:
             },
             sample_rate=self.sample_rate,
             channels=self.channels,
+            # "auto": continue only a stream that has had covered_ms (an
+            # exact seam); before that a drop ends it as a plain session.
+            exact_only=self.continuation == "auto",
             # The owner's before_redial paces redials; the session's own
             # retry delay would add to its backoff.
             limits=(
@@ -670,6 +697,16 @@ class SpekoASRClient:
         await self.on_event(event)
 
     async def _on_stream_end(self, error: BaseException | None) -> None:
+        stream = self.stream
+        if error is not None and stream is not None and stream.ends_like_plain:
+            # "auto" before covered_ms: the drop ends the stream as a plain
+            # session's (_listen) does.
+            failure = _plain_end_error(error, stream.socket_closed_cleanly)
+            self._failure = failure
+            self._ready = False
+            if not self._closing or failure is not None:
+                await self.on_disconnect(failure)
+            return
         failure = None if error is None else _stream_error(error)
         if (
             isinstance(failure, SpekoContinuationError)

@@ -19,7 +19,7 @@ your graph.
 | `params.options` | `{}` | Diarization, keywords, noise reduction, or namespaced provider options |
 | `params.buffer_duration_ms` | `5000` | Audio retained while disconnected, `0`–`30000`; `0` discards |
 | `params.max_reconnect_attempts` | `0` | Reconnect attempts before a fatal `retry_exhausted`; `0` retries until stop |
-| `params.continuation` | `true` | Continue a dropped stream in a new Router session instead of starting over (see [Stream continuation](#stream-continuation)) |
+| `params.continuation` | `"auto"` | `"auto"`: continue a dropped stream in a new Router session only once a final carried `covered_ms`; `true`: always; `false`: never (see [Stream continuation](#stream-continuation)) |
 
 The disconnected buffer is held in memory and is also capped at 10 MiB, which
 binds before 30 seconds at high sample rates or channel counts. When a frame
@@ -85,14 +85,21 @@ For an explicit route, set `routing` to
 
 ## Stream continuation
 
-With `params.continuation` on (the default), the first `session.configure`
-carries an empty `continuation` object. When `session.ready` confirms it
+With `params.continuation` `"auto"` (the default) or `true`, the first
+`session.configure` carries an empty `continuation` object. When `session.ready` confirms it
 together with `commit_ids`, a dropped socket no longer loses audio: the
 stream keeps the last 15 seconds of audio and its commits, opens a new session
 that continues the old one, and replays from the point the Router said was
 final (`covered_ms`). Results keep their places on TEN's audio timeline across
 the seam. Routers that do not confirm, and `params.continuation: false`, keep
 the plain reconnect behaviour.
+
+`"auto"` follows the gateway default: a stream continues only when it is
+exact, that is when a final carried `covered_ms` before the drop (today only
+Deepgram Listen mono PCM sends it). Before that, a drop ends the stream as a
+plain session's does: the same disconnect or error, a fresh session, and no
+`session_gap`. `true` continues every stream the Router confirms, including
+ones without `covered_ms`, where a seam is judged from the words.
 
 - `continuation.py` is the Speko gateway's continuation client, vendored
   unchanged (its header names the source commit). `continuation_compat.py`

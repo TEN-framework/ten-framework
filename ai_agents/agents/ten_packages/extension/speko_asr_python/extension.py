@@ -522,6 +522,10 @@ class SpekoASRExtension(AsyncASRBaseExtension):
             end = ledger.ms(ledger.accepted + refused)
             lost = (lost[0] if lost else ledger.ms(ledger.accepted), end)
         span = None
+        if client.stream.ends_like_plain:
+            # Ended as a plain session ("auto" before covered_ms): no gap, as
+            # the plain path reports none.
+            lost = None
         if lost is not None and not self.stopped and not self._permanent_error:
             span = (
                 self._real_ms(client.origin_ms + lost[0], start=True),
