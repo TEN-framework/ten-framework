@@ -45,10 +45,53 @@
         "prompt": {
           "type": "string"
         },
+        "params": {
+          "type": "object",
+          "properties": {
+            "speed": {
+              "type": "float64"
+            },
+            "model": {
+              "type": "string"
+            },
+            "turn_detection": {
+              "type": "object",
+              "properties": {
+                "interrupt_response": {
+                  "type": "bool"
+                },
+                "interrupt_min_words": {
+                  "type": "int32"
+                },
+                "interrupt_phrases": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "acknowledgment_phrases": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "eagerness": {
+                  "type": "string"
+                },
+                "prism_end_of_turn_timeout_ms": {
+                  "type": "int32"
+                },
+                "end_of_turn_min_silence_ms": {
+                  "type": "int32"
+                }
+              }
+            }
+          }
+        },
         "startup_timeout": {
           "type": "float64"
         },
-        "startup_retries": {
+        "retries": {
           "type": "int32"
         }
       }

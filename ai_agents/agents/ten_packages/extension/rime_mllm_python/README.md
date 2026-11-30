@@ -28,7 +28,7 @@ Start with `ai_agents/agents/examples/voice-assistant-realtime`. Keep its contro
    ```
 
 3. Configure `agora_rtc` with `subscribe_audio_sample_rate: 16000` and `subscribe_audio_num_of_channels: 1` for incoming audio. Replies carry their 24 kHz sample rate in TEN audio frames. Keep the existing `streamid_adapter` route to `v2v`.
-4. Remove the weather tool node and its `tool_register` connection from your app graph. This version does not support tools.
+4. Keep the tool nodes and their `tool_register` connections: tools registered with the controller are offered to Prism, and calls are run through the controller's standard function call flow.
 5. Set `RIME_API_KEY` in the backend environment, install TEN dependencies with `tman install`, and install this extension's `requirements.txt` in the app's Python environment. Keep credentials out of source files and browser code.
 
 Changing a local app graph is an application configuration step; this package does not add a second predefined graph or change another provider's defaults.
@@ -37,27 +37,34 @@ Changing a local app graph is an application configuration step; this package do
 
 | Property | Default | Meaning |
 | --- | --- | --- |
-| `api_key` | `RIME_API_KEY` from `property.json` | Backend Rime API credential. Masked in provider configuration logs. |
+| `api_key` | `RIME_API_KEY` from `property.json` | Backend Rime API credential. Masked in configuration logs. |
 | `endpoint` | `wss://prism.api.rime.ai/v1/realtime` | Prism WebSocket endpoint. Requires TLS except for localhost tests. |
-| `voice` | `aurora` | Prism voice selected when the session starts. |
-| `prompt` | empty | Instructions selected when the session starts. |
-| `startup_timeout` | `15` | Startup budget in seconds, also the maximum duration of a WebSocket write, including waiting for another writer. |
-| `startup_retries` | `2` | Retries for transient connection failures before initialization. Authentication and protocol errors are not retried. |
+| `voice` | `aurora` | Prism voice. |
+| `prompt` | empty | Instructions for the conversation. |
+| `params.speed`, `params.truncation` | unset | Passed to Prism when set. |
+| `params.turn_detection` | see below | Prism's turn settings. |
+| `startup_timeout` | `10` | Seconds allowed for the WebSocket upgrade and for Prism to accept the first `session.update` of a connection. |
+| `retries` | `4` | Failed connections in a row tried again before the session ends. Authentication and protocol refusals are final. |
 
-An established conversation is never reconnected or replayed automatically. Start a new call after a terminal failure. Delayed writes catch up to the original audio schedule. Input buffering and the sender's catch-up window are bounded to one second; exceeding either limit ends the provider session instead of sending stale microphone audio or a long burst of accumulated silence.
+Prism refuses a whole `session.update` for one field it does not know, so `params` is an allowlist: anything else is dropped with a warning. `params.turn_detection` takes `interrupt_response`, `interrupt_min_words`, `interrupt_phrases`, `acknowledgment_phrases`, `eagerness`, `prism_end_of_turn_timeout_ms` and `end_of_turn_min_silence_ms`. The default `acknowledgment_phrases` (`uh-huh`, `mm-hm`, `yeah`, `okay` and similar) let a reply continue through a backchannel; `[]` restores Prism's own behaviour, where any word interrupts. Only server turn detection is supported.
 
-## Interruption and errors
+## Behaviour
 
-The extension emits TEN's standard interruption event when Prism confirms caller speech. The existing controller sends `flush` to RTC. Old response audio and final text are discarded by response identity after interruption.
+- **Caller audio** is sent as it arrives, in whole 40 ms chunks. After 100 ms without caller audio, silence keeps the stream continuous. Up to five seconds are kept while no conversation can take audio.
+- **Playback.** Speech is handed on at playback speed, 0.4 s ahead, so the extension knows how much of each reply was heard. Prism is told when the last sample has played (`prism.playback.drained`), which lets it accept the next typed turn without waiting.
+- **Captions.** Caller and assistant transcripts are forwarded as partial and final `mllm_server_input_transcript` / `mllm_server_output_transcript` data with `metadata.turn_id`. The replies of one turn, such as a tool filler and its answer, share one caption, which ends when the turn's last sample has played. An interrupted turn's caption ends with `metadata.interrupted: true`.
+- **Caller interruption.** When Prism hears the caller over a reply, the reply is cut, Prism is told how many milliseconds were heard (`conversation.item.truncate`), queued nudges are dropped, and `mllm_server_interrupted` is sent so the controller flushes RTC. With `interrupt_response: false` a reply that started with it keeps playing.
+- **Flush.** A `flush` command sent to this extension stops Prism as well: the reply is cancelled, truncated at what was heard, and the heard part is put back in Prism's history.
+- **Text.** `mllm_client_request_message_item` items are held until `mllm_client_request_create_response`. The last item decides: user text becomes a typed turn, assistant text is said word for word (a greeting or announcement), and earlier items are added as history. A create-response with no item lets Prism speak first. Text waits until Prism is idle; one refused as busy is sent again. Text over 65,536 code points is refused whole.
+- **Context.** `mllm_client_set_message_context` sets the conversation history. During a call it replaces the previous context in Prism.
+- **Tools.** Registered tools are offered with `session.update`, also when registered during the call. Each call is sent as `mllm_server_function_call`; the output must come back as `mllm_client_function_call_output` within 60 s, or the call is answered with an error. A result over 256 KiB is replaced by an error. Once the reply and every result are in, Prism is asked to continue; if Prism stops waiting, the result is spoken by a nudge on the same turn.
+- **Reconnection.** A new connection is a new conversation, so the extension keeps the conversation as the caller heard it: context, caller transcripts, typed text, each reply's spoken words (only the heard share of an interrupted one), and tool calls with results. A call without a result is replayed as unknown and never run again. Caller audio and text wait until Prism has acknowledged the replay, 10 s at most. If the caller's last turn was unanswered, Prism is asked once to continue. `session_ready` is sent once per call.
+- **Idle.** A keepalive event is sent after 120 s without any other client event. A session Prism closes for being quiet reopens when the caller speaks or text arrives.
 
-RTC flush clears local pending audio and its sender buffer. It does not acknowledge what the receiving browser played or remove all audio buffered there. A short tail may remain audible. No playback position, client completion, or conversation truncation is inferred. Prism uses its server-side playback estimate.
+## Errors
 
-Only final captions are forwarded. A final caption means the generated transcript is complete; it is not a playback acknowledgment. If caller speech interrupts queued audio after its final caption was emitted, that caption remains. Audio and final text arriving after the interruption are discarded for that reply. Captions limited to words the caller actually heard would require receiving-client playback feedback, which the RTC extension does not expose.
-
-Caller transcription can arrive after the associated reply, so captions can appear out of conversational order. An interrupted reply may not produce a final caption. This avoids requiring partial-caption queue changes in the shared collector.
-
-Fatal errors stop and join this extension's audio/transport work and emit TEN's standard MLLM `error` data with vendor code. The host application must consume fatal errors and end the room as appropriate; the stock controller does not close the app for these events. Recoverable errors leave the session active. Provider error messages exclude raw server payloads and credentials.
+Errors are `error` data with TEN's fatal or non-fatal code and the Prism code in `vendor_info`. Messages hold the code, Prism's correlation id and session id, never Prism's own text or credentials. Fatal errors stop the extension's work; the host application decides whether to end the room.
 
 ## Tests
 
-After installing TEN and test dependencies (`pytest` and `pytest-asyncio`), run `tests/bin/start`. Without a native install, set `TEN_AI_BASE_INTERFACE_PATH` to the directory containing `ten_ai_base`; adapter tests use those real base models/helpers. The transport tests use a local WebSocket peer and need no API key or external network.
+After installing TEN and test dependencies (`pytest`), run `tests/bin/start`. The tests drive the extension with `AsyncExtensionTester` against a local WebSocket server standing in for Prism, and need no API key or network.
