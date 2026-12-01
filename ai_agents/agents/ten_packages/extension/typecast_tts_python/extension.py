@@ -29,6 +29,8 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
         self._words_turn_seq_id = 0
         self._words_last_end_ms: int | None = None
         self._words_segment_end = False
+        # PCM bytes already sent for the request whose audio is playing.
+        self._audio_clock_bytes = 0
 
     async def create_config(self, config_json_str: str) -> AsyncTTS2HttpConfig:
         return TypecastTTSConfig.model_validate_json(config_json_str)
@@ -104,6 +106,32 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
                 metadata=metadata,
             )
         )
+
+    async def send_tts_audio_start(
+        self,
+        request_id: str,
+        turn_id: int = -1,
+        extra_metadata: dict | None = None,
+    ) -> None:
+        self._audio_clock_bytes = 0
+        await super().send_tts_audio_start(
+            request_id, turn_id=turn_id, extra_metadata=extra_metadata
+        )
+
+    async def send_tts_audio_data(
+        self, audio_data: bytes, timestamp: int = 0
+    ) -> None:
+        if self.config is not None and self.config.enable_words:
+            # Stamp frames with the request's PCM clock, the timeline the
+            # word timestamps use: 0 is the request's first audio.
+            bytes_per_second = (
+                self.synthesize_audio_sample_rate()
+                * self.synthesize_audio_sample_width()
+                * self.synthesize_audio_channels()
+            )
+            timestamp = self._audio_clock_bytes * 1000 // bytes_per_second
+            self._audio_clock_bytes += len(audio_data)
+        await super().send_tts_audio_data(audio_data, timestamp)
 
     def vendor(self) -> str:
         return "typecast"

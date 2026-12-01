@@ -55,11 +55,12 @@ def wav_to_pcm(audio: bytes) -> bytes:
     return pcm
 
 
-def pcm_duration_ms(pcm: bytes) -> int:
+def pcm_duration_ms(pcm_bytes: int) -> float:
+    """Exact duration of PCM at the stream's format, in (fractional) ms."""
     bytes_per_second = (
         TYPECAST_STREAM_SAMPLE_RATE * BYTES_PER_SAMPLE * NUMBER_OF_CHANNELS
     )
-    return int(len(pcm) * 1000 / bytes_per_second)
+    return pcm_bytes * 1000 / bytes_per_second
 
 
 class TypecastTTSClient(AsyncTTS2HttpClient):
@@ -77,10 +78,11 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         self._is_cancelled = False
         self._client: AsyncTypecast | None = None
         self._on_words = on_words
-        # Audio already produced for the current request, in ms. Word times
-        # of later segments of the same request are offset by it.
+        # PCM bytes already produced for the current request. Word times of
+        # later segments of the same request are offset by their duration,
+        # converted once from the byte total so rounding cannot accumulate.
         self._words_request_id: str | None = None
-        self._words_audio_offset_ms = 0
+        self._words_audio_bytes = 0
 
         ten_env.log_info(f"TypecastTTS initialized with URL: {self.config.url}")
 
@@ -182,7 +184,7 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         """Synthesize one segment with word timestamps (non-streaming)."""
         if request_id != self._words_request_id:
             self._words_request_id = request_id
-            self._words_audio_offset_ms = 0
+            self._words_audio_bytes = 0
 
         request = TTSRequestWithTimestamps.model_validate(payload)
         client = await self._ensure_client()
@@ -207,13 +209,13 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
             )
 
         pcm = wav_to_pcm(response.audio_bytes)
-        offset_ms = self._words_audio_offset_ms
-        self._words_audio_offset_ms += pcm_duration_ms(pcm)
+        offset_ms = pcm_duration_ms(self._words_audio_bytes)
+        self._words_audio_bytes += len(pcm)
 
         words = []
         for word in response.words or []:
-            start_ms = offset_ms + round(word.start * 1000)
-            end_ms = offset_ms + round(word.end * 1000)
+            start_ms = round(offset_ms + word.start * 1000)
+            end_ms = round(offset_ms + word.end * 1000)
             words.append(
                 TTSWord(
                     word=word.text,
@@ -223,7 +225,8 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
             )
         self.ten_env.log_info(
             f"TypecastTTS: received {len(words)} words, "
-            f"{pcm_duration_ms(pcm)}ms audio for request_id: {request_id}",
+            f"{int(pcm_duration_ms(len(pcm)))}ms audio for request_id: "
+            f"{request_id}",
             category=LOG_CATEGORY_VENDOR,
         )
         if self._on_words is not None:

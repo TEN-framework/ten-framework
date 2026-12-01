@@ -53,6 +53,9 @@ segment's audio:
 - `words[].start_ms` is on the request's audio timeline in milliseconds: 0 is
   the first audio of the `request_id`, and later segments of the same request
   are offset by the audio already produced for it.
+- Audio frames carry the same clock in `timestamp`: 0 for the request's first
+  frame, then the duration of the PCM sent before each frame. The endpoint
+  returns 44.1 kHz WAV, which is converted to the 32 kHz output.
 - A `" "` word with `duration_ms` 0 is inserted between words, so the
   concatenated `text` is space separated.
 - `metadata` carries the request metadata plus `turn_seq_id` (0, 1, 2, ... per
@@ -69,4 +72,13 @@ streaming endpoint and sends no text results.
 ```bash
 tman -y install --standalone
 ./tests/bin/start
+```
+
+From `ai_agents/`, with `TYPECAST_API_KEY` set, the TTS guarder runs against
+the configurations in `tests/configs`. `property_subtitle_alignment.json`
+enables `enable_words` for the subtitle alignment case:
+
+```bash
+task tts-guarder-test EXTENSION=typecast_tts_python -- \
+  --enable_subtitle_alignment=True
 ```

@@ -369,6 +369,7 @@ class TypecastWordsTester(AsyncExtensionTester):
         self.metadata = metadata or {}
         self.text_results = []
         self.received_audio_chunks = []
+        self.frame_timestamps = []
         self.events = []
         self.data_names = []
         self.audio_end_received = False
@@ -401,6 +402,7 @@ class TypecastWordsTester(AsyncExtensionTester):
         buf = audio_frame.lock_buf()
         try:
             self.received_audio_chunks.append(bytes(buf))
+            self.frame_timestamps.append(audio_frame.get_timestamp())
             self.events.append("audio")
         finally:
             audio_frame.unlock_buf(buf)
@@ -561,6 +563,82 @@ def test_enable_words_offsets_later_segments_of_a_request():
         True,
     ]
     assert b"".join(tester.received_audio_chunks) == pcm_1 + pcm_2
+    # Frames carry the same request clock as the words: 8192-byte chunks
+    # are 128 ms, and the second segment starts at 500 ms.
+    assert tester.frame_timestamps == [0, 128, 256, 384, 500, 628]
+
+
+class TypecastTwoRequestsTester(TypecastWordsTester):
+    """Sends a second request once the first one's audio has ended."""
+
+    def __init__(self, requests):
+        super().__init__([])
+        self.requests = requests
+        self.frame_request_ids = []
+
+    async def on_start(self, ten_env: AsyncTenEnvTester) -> None:
+        await self._send(ten_env, 0)
+        asyncio.create_task(self._stop_on_timeout(ten_env))
+
+    async def _send(self, ten_env, index) -> None:
+        request_id, text = self.requests[index]
+        tts_input = TTSTextInput(
+            request_id=request_id, text=text, text_input_end=True
+        )
+        data = Data.create("tts_text_input")
+        data.set_property_from_json(None, tts_input.model_dump_json())
+        await ten_env.send_data(data)
+
+    async def on_data(self, ten_env: AsyncTenEnvTester, data: Data) -> None:
+        if data.get_name() != "tts_audio_end":
+            await super().on_data(ten_env, data)
+            return
+        data_json, _ = data.get_property_to_json()
+        if json.loads(data_json)["request_id"] == self.requests[0][0]:
+            self.frame_request_ids.append(len(self.frame_timestamps))
+            await self._send(ten_env, 1)
+            return
+        await super().on_data(ten_env, data)
+
+
+def test_enable_words_frame_clock_restarts_for_each_request():
+    pcm = b"\x01\x00" * 8192
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(pcm, [("one.", 0.0, 0.1)]),
+            make_timestamps_response(pcm, [("two.", 0.0, 0.1)]),
+        ]
+    )
+    tester = TypecastTwoRequestsTester(
+        [("tts_request_1", "one."), ("tts_request_2", "two.")]
+    )
+
+    run_words_tester(tester, mock_client)
+
+    # 16384 bytes per request: two 128 ms frames, each request from 0.
+    assert tester.frame_request_ids == [2]
+    assert tester.frame_timestamps == [0, 128, 0, 128]
+    assert [r["words"][0]["start_ms"] for r in tester.text_results] == [0, 0]
+
+
+def test_enable_words_offset_does_not_drift_across_segments():
+    # 1031 samples at 32 kHz last 32.21875 ms. Truncating each segment to
+    # whole ms before adding would put the fifth segment at 128 ms; the
+    # audio before it lasts 128.875 ms.
+    segment = b"\x01\x00" * 1031
+    texts = ["one", "two", "three", "four", "five."]
+    mock_client = make_mock_sdk(
+        [make_timestamps_response(segment, [(t, 0.0, 0.01)]) for t in texts]
+    )
+    tester = TypecastWordsTester(
+        [(text, index == len(texts) - 1) for index, text in enumerate(texts)]
+    )
+
+    run_words_tester(tester, mock_client)
+
+    starts = [result["words"][-1]["start_ms"] for result in tester.text_results]
+    assert starts == [0, 32, 64, 97, 129]
+    assert len(b"".join(tester.received_audio_chunks)) == 5 * len(segment)
 
 
 def test_enable_words_empty_final_segment_closes_transcript():
@@ -583,11 +661,13 @@ def test_enable_words_empty_final_segment_closes_transcript():
 
 
 def test_enable_words_false_streams_without_text_result():
-    pcm = b"\x01\x02\x03\x04"
+    # 200 ms of PCM per chunk.
+    pcm = b"\x01\x02" * 6400
 
     def stream(request, chunk_size):
         async def gen():
             yield b"h" * 44 + pcm
+            yield pcm
 
         return gen()
 
@@ -599,7 +679,9 @@ def test_enable_words_false_streams_without_text_result():
     mock_client.text_to_speech_stream.assert_called_once()
     mock_client.text_to_speech_with_timestamps.assert_not_called()
     assert tester.text_results == []
-    assert b"".join(tester.received_audio_chunks) == pcm
+    assert b"".join(tester.received_audio_chunks) == pcm + pcm
+    # Without word timestamps the frames keep the default timestamp.
+    assert tester.frame_timestamps == [0, 0]
 
 
 def test_enable_words_is_not_sent_to_typecast():
