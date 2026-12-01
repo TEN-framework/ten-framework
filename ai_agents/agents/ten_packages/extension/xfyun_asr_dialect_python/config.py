@@ -29,6 +29,7 @@ class XfyunDialectASRConfig(BaseModel):
     # Legacy parameters for compatibility
     finalize_mode: str = "disconnect"  # "disconnect" or "mute_pkg"
     mute_pkg_duration_ms: int = 1000
+    reconnect_max_delay: float = Field(default=8.0, ge=0)
     dump: bool = False
     dump_path: str = "/tmp"
 
