@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "xfyun_asr_dialect_python",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "dependencies": [
     {
       "type": "system",
@@ -39,6 +39,18 @@
             },
             "samplerate": {
               "type": "int64"
+            },
+            "host": {
+              "type": "string"
+            },
+            "lang": {
+              "type": "string"
+            },
+            "recognized_language": {
+              "type": "string"
+            },
+            "reconnect_max_delay": {
+              "type": "float64"
             }
           }
         }
