@@ -55,6 +55,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
         self._listener_task: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_attempt = 0
+        self._pending_vendor_metrics: tuple[int, dict[str, Any]] | None = None
 
         # Lock order is swap -> I/O. Result callbacks acquire neither.
         self._swap_lock = asyncio.Lock()
@@ -215,16 +216,17 @@ class YatingASRExtension(AsyncASRBaseExtension):
                     self._listener_task = asyncio.create_task(
                         self._listen(client, epoch)
                     )
+                    self._pending_vendor_metrics = (
+                        epoch,
+                        {
+                            "token_latency_ms": client.token_latency_ms,
+                            "ready_latency_ms": client.ready_latency_ms,
+                        },
+                    )
                     await self.send_connect_delay_metrics(
                         int(
                             (time.monotonic() - self._connect_started_at) * 1000
                         )
-                    )
-                    await self.send_vendor_metrics(
-                        {
-                            "token_latency_ms": client.token_latency_ms,
-                            "ready_latency_ms": client.ready_latency_ms,
-                        }
                     )
 
         if setup_error is not None:
@@ -352,7 +354,10 @@ class YatingASRExtension(AsyncASRBaseExtension):
             self.buffered_frames.put_nowait(audio_frame)
             self.buffered_frames_size += frame_size
             return
+        epoch = self._connection_epoch
         await super()._handle_audio_frame(ten_env, audio_frame)
+        frame_session = self._frame_session_id(audio_frame) or self.session_id
+        await self._send_pending_vendor_metrics(epoch, frame_session)
 
     @override
     async def send_audio(
@@ -481,6 +486,35 @@ class YatingASRExtension(AsyncASRBaseExtension):
         if not isinstance(metadata, dict) or metadata.get("session_id") is None:
             return None
         return str(metadata["session_id"])
+
+    async def _send_pending_vendor_metrics(
+        self, epoch: int, session_id: str | None
+    ) -> None:
+        if session_id is None:
+            return
+        session_id = str(session_id)
+        async with self._swap_lock:
+            pending = self._pending_vendor_metrics
+            if (
+                self.stopped
+                or epoch != self._connection_epoch
+                or pending is None
+                or pending[0] != epoch
+                or not self.is_connected()
+            ):
+                return
+            self._pending_vendor_metrics = None
+            async with self._metadata_lock:
+                previous_session = self.session_id
+                self.session_id = session_id
+                try:
+                    await self.send_vendor_metrics(pending[1])
+                except Exception:
+                    if epoch == self._connection_epoch:
+                        self._pending_vendor_metrics = pending
+                    raise
+                finally:
+                    self.session_id = previous_session
 
     @override
     async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
@@ -705,6 +739,8 @@ class YatingASRExtension(AsyncASRBaseExtension):
                 )
 
     async def _on_vendor_event(self, event: dict[str, Any], epoch: int) -> None:
+        if self.stopped or epoch != self._connection_epoch:
+            return
         if event.get("status") == "error":
             raise YatingClientError(
                 "pipeline_error",
@@ -970,6 +1006,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
 
     async def _drop_active_locked(self) -> None:
         client, self.client = self.client, None
+        self._pending_vendor_metrics = None
         self._connection_epoch += 1
         task, self._listener_task = self._listener_task, None
         if task is not None and task is not asyncio.current_task():

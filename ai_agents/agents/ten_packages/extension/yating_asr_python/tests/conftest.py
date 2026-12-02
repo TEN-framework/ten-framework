@@ -7,14 +7,17 @@ import threading
 import pytest
 from ten_runtime import App, TenEnv
 from typing_extensions import override
-import uvloop
 
 sys.path.insert(0, str(Path(__file__).parents[2]))
 
-# AsyncExtensionTester creates its callback loop with asyncio.run().  Use the
-# loop implementation declared by ten_runtime_python so cross-thread TEN
-# callbacks and stop_test() are handled by the same supported event loop.
-asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
+# AsyncExtensionTester creates its callback loop with asyncio.run(). On the
+# platforms where ten_runtime_python depends on uvloop, use that supported loop
+# so callbacks and stop_test() execute correctly. The runtime requirements do
+# not install uvloop on Windows.
+if sys.platform != "win32":
+    import uvloop
+
+    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
 
 
 class _StandaloneTestApp(App):

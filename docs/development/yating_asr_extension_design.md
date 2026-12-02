@@ -1242,3 +1242,20 @@ extension-local offline suite 42 passed、2 skipped。測試 runner 已移除 AP
 完整 extension-local offline suite 結果為 47 passed、2 skipped。這些測試會移除
 API key 與所有 live opt-in，使用 mock／in-memory transport；本輪沒有呼叫
 Yating，也沒有取得或消耗 one-time token。
+
+### 20.7 2026-12-02 maintainer review remediation
+
+Maintainer 在 head `c085136f2` 提出兩個 P1、兩個 P2，以及獨立 lifecycle／
+timeline coverage 要求。本輪處置如下：
+
+| Finding | 修正與驗證 |
+| --- | --- |
+| Stale vendor event | `_on_vendor_event()` 在解析任何 status／pipe 前先檢查 stop latch 與 connection epoch；late `utterance_begin`、sentence、EOF、`utterance_end`、error 均不能修改新 connection 狀態 |
+| Vendor metrics session | token／ready latency 改為 connection-scoped pending metrics；直到該 connection 的第一個帶 session audio frame 才輸出。actual emitted Data regression 覆蓋 early auto-connect 與 reconnect 後新 session |
+| Close without code | `close_code=None` 改列 abnormal retryable close；只有 1000／1001 屬正常關閉，並驗證 extension 送出 non-fatal error 與 `vendor_info` |
+| Windows collection | `uvloop` import 與 event-loop policy 加上 `sys.platform != "win32"` guard，Windows 保留 asyncio default loop |
+| Missing suites | 新增獨立 `test_connection_status.py`、`test_reconnect_lifecycle.py`、`test_audio_timeline.py`；補齊 stop cancellation、stale callback、cross-connection timestamp、所有 pipeline/language pair、dump enabled/disabled 與 failed-send session ownership |
+
+完整 extension-local offline suite 結果為 62 passed、2 skipped。runner 仍會移除
+API key 與所有 live opt-in；本輪只使用 fake WebSocket、mock 與 TEN standalone
+runtime，沒有呼叫 Yating 或消耗 one-time token。

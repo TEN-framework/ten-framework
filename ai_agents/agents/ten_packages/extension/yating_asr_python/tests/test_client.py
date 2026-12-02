@@ -4,8 +4,13 @@ from types import SimpleNamespace
 import aiohttp
 import pytest
 
-from yating_asr_python.client import YatingASRClient, YatingClientError
+from yating_asr_python.client import (
+    YatingASRClient,
+    YatingClientError,
+    YatingConnectionClosed,
+)
 from yating_asr_python.config import YatingASRConfig
+from yating_asr_python.const import PIPELINE_LANGUAGES
 
 
 class FakeResponse:
@@ -111,6 +116,23 @@ def test_default_parameters_target_taiwanese_and_match_official_contract():
     assert value.finalize_timeout_ms == 15_000
 
 
+@pytest.mark.parametrize(("pipeline", "language"), PIPELINE_LANGUAGES.items())
+def test_all_declared_pipeline_language_pairs(pipeline, language):
+    value = YatingASRConfig(
+        params={
+            "api_key": "offline-test-key",
+            "pipeline": pipeline,
+            "language": language,
+        }
+    )
+
+    value.update_params()
+
+    assert value.pipeline == pipeline
+    assert value.language == language
+    assert value.token_request() == {"pipeline": pipeline}
+
+
 @pytest.mark.asyncio
 async def test_status_error_is_fatal_and_token_response_errors_are_classified():
     rejected = YatingASRClient(
@@ -140,3 +162,30 @@ async def test_offline_mode_blocks_uninjected_network_transport(monkeypatch):
         await client.connect()
     assert caught.value.code == "offline_test_network_blocked"
     assert not caught.value.retryable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("close_code", "normal"),
+    [(None, False), (1000, True), (1001, True)],
+)
+async def test_websocket_close_requires_an_explicit_normal_code(
+    close_code, normal
+):
+    class ClosingWebSocket:
+        closed = False
+
+        def __init__(self):
+            self.close_code = close_code
+
+        async def receive(self):
+            return SimpleNamespace(type=aiohttp.WSMsgType.CLOSED)
+
+    client = YatingASRClient(config(), session=FakeSession([]))
+    client._ws = ClosingWebSocket()
+
+    with pytest.raises(YatingConnectionClosed) as caught:
+        await client.receive_event()
+
+    assert caught.value.normal is normal
+    assert caught.value.close_code == close_code

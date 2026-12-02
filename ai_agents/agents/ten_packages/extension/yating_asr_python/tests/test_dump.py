@@ -26,3 +26,23 @@ async def test_raw_ingress_is_dumped_once_and_protocol_eof_is_not_dumped():
     extension._finalize_progress.set()
     await task
     extension.audio_dumper.push_bytes.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_dump_configuration_writes_raw_pcm_and_disabled_mode_does_not(
+    tmp_path,
+):
+    extension, _ = make_extension()
+    await extension._start_dumper()
+    assert extension.audio_dumper is None
+
+    extension.config.dump = True
+    extension.config.dump_path = str(tmp_path)
+    payload = bytes(range(64)) * 5
+
+    await extension._start_dumper()
+    assert extension.audio_dumper is not None
+    await extension.on_audio_frame(extension.ten_env, audio_frame(payload))
+    await extension._stop_dumper()
+
+    assert (tmp_path / "yating_asr_input.pcm").read_bytes() == payload

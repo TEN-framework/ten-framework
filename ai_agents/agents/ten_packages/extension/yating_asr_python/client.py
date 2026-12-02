@@ -246,9 +246,7 @@ class YatingASRClient:
             aiohttp.WSMsgType.CLOSED,
         }:
             code = self._ws.close_code
-            raise YatingConnectionClosed(
-                code, normal=code in {1000, 1001, None}
-            )
+            raise YatingConnectionClosed(code, normal=code in {1000, 1001})
         if message.type == aiohttp.WSMsgType.ERROR:
             error = self._ws.exception()
             raise YatingClientError(

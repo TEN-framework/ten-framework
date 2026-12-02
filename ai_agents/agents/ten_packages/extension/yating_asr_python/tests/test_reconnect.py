@@ -94,6 +94,38 @@ async def test_partial_chunk_is_discarded_before_replaying_another_session():
 
 
 @pytest.mark.asyncio
+async def test_failed_send_pcm_is_discarded_at_next_session_boundary():
+    from yating_asr_python.client import YatingClientError
+
+    class FailingClient(FakeYatingClient):
+        async def send_bytes(self, _payload):
+            raise YatingClientError(
+                "network",
+                "send failed",
+                retryable=True,
+            )
+
+    extension, _ = make_extension()
+    extension.client = FailingClient()
+    extension._schedule_reconnect = MagicMock()
+
+    assert not await extension.send_audio(audio_frame(b"A" * 2000), "session-1")
+    assert bytes(extension._pending_audio) == b"A" * 2000
+    assert extension._pending_session_id == "session-1"
+    assert extension.client is None
+
+    await extension._consume_audio_frame(
+        extension.ten_env,
+        audio_frame(b"B" * 320, session_id="session-2"),
+    )
+
+    assert not extension._pending_audio
+    assert extension._pending_session_id is None
+    assert extension._buffered_session == "session-2"
+    assert extension.audio_timeline.total_dropped_audio_duration == 62
+
+
+@pytest.mark.asyncio
 async def test_default_retry_recovers_after_more_than_two_transient_failures():
     from yating_asr_python.client import YatingClientError
 
