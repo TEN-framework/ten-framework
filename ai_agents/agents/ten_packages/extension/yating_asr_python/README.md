@@ -71,20 +71,8 @@ Taiwanese acceptance keywords, and keep missing-key errors free of credential
 paths. The live test itself is skipped unless explicitly enabled and limits the
 run to one token request with reconnect disabled.
 
-The shared ASR guarder has a Yating-specific profile. It selects
-`property_zh_tw.json`, requires a caller-supplied Taiwanese headerless PCM file,
-expects `zh-TW`, and skips the unsupported multi-language case. Audio validation
-happens before the extension starts, so a missing file, WAV container, empty
-file, or odd PCM byte count cannot consume a token:
-
-```bash
-export YATING_ASR_API_KEY=...
-export YATING_ASR_GUARDER_AUDIO_FILE=/absolute/path/to/16k_zh_tw_news.pcm
-task asr-guarder-test EXTENSION=yating_asr_python -- \
-  -k test_connection_status
-```
-
-Run guarder cases one at a time and only with an approved live-service budget.
-Each connection and each post-finalize turn needs a new one-time token. The
-extension-local suite remains the default regression command because it cannot
-read live credentials or open a Yating connection.
+Provider-specific changes to the shared ASR guarder require separate maintainer
+evaluation and are intentionally not included in this extension PR. Do not run
+the guarder's default English profile against Yating. The extension-local suite
+remains the supported regression command because it uses Taiwanese fixtures,
+cannot read live credentials, and cannot open a Yating connection.

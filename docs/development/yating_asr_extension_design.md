@@ -8,12 +8,11 @@
 `AsyncASRBaseExtension` 的連線、音訊、結果、finalize、錯誤、metrics
 與重連契約。
 
-目前狀態：extension、mock/standalone tests、台語 live wire validation 與 TEN
-共用 ASR guarder 的適用案例均已完成。真實服務已確認 empty-frame EOF 會先
-產生 final result，再回 `asr_eof`；finalize 後的下一段音訊會用新 token
-延遲重連。`test_multi_language` 依 capability profile 跳過，因 Yating 不支援
-在同一份 ASR 設定中切換語言。後續回歸預設只跑離線 suite，不再重複消耗
-Yating 額度。
+目前狀態：extension、mock/standalone tests 與台語 live integration 均已
+完成。真實服務已確認 empty-frame EOF 會先產生 final result，再回
+`asr_eof`；finalize 後的下一段音訊會用新 token 延遲重連。共用 ASR guarder
+的 provider routing 需要另外經過 maintainer 評估，因此不納入本 PR；後續
+回歸預設只跑離線 suite，不再重複消耗 Yating 額度。
 
 ## 2. 參考資料
 
@@ -812,8 +811,7 @@ suite 結束時 close app 並 join thread。
 | --- | --- | --- | --- |
 | Client unit | mock | token、JSON parser、chunk accumulator | 每次修改 |
 | TEN standalone | mock | 真實 extension lifecycle 與 message contract | 每次修改 |
-| ASR guarder profile | 無網路 | provider routing、音訊 preflight、capability skip | 每次修改 |
-| ASR guarder case | 真實 Yating | framework contract | 逐項、人工核准額度後 |
+| 共用 ASR guarder | 不在本 PR | provider routing 需另案評估 | maintainer 核准後 |
 | Taiwanese live test | 真實 Yating | 台語模型、final/EOF、關鍵詞 | 人工批准一次 token 後 |
 | Example smoke | 真實 Yating | graph wiring、RTC 到 ASR end-to-end | 另行核准額度後 |
 
@@ -940,7 +938,7 @@ ai_agents/agents/ten_packages/extension/yating_asr_python/tests/bin/start \
 `stop_test()`，並在 `on_stop()` cancel/await audio sender 等 background
 task。case 不可依賴 pytest 結束時自動清理 task。
 
-### 15.6 Guarder
+### 15.6 共用 Guarder（不在本 PR 範圍）
 
 台語驗收只提供：
 
@@ -957,26 +955,15 @@ task test-extension \
 
 ```
 
-共用 guarder 已加入 provider profile routing。Yating profile 固定讀取
-`property_zh_tw.json`、預期 `zh-TW`，並要求
-`YATING_ASR_GUARDER_AUDIO_FILE` 指向 headerless 16 kHz mono signed PCM16
-little-endian 台語音訊。preflight 會在 extension 啟動與 token request 前
-拒絕缺檔、WAV、空檔或奇數 byte 的 PCM。`test_multi_language` 依 capability
-自動跳過。
+Yating 需要台語設定、`zh-TW` 預期值、台語 PCM preflight 與不支援
+multi-language 的 capability routing；這些變更會影響共用 guarder 測項，
+必須經 maintainer 另外評估，因此不納入本 PR。未核准前不可用 guarder 的
+預設英文 profile 呼叫 Yating，以免得到無效結果並浪費 token。
 
-每個 guarder case 可能建立一條或多條 WebSocket，因此只能逐項執行，不能
-在有限額度下盲跑完整 suite：
-
-```bash
-export YATING_ASR_GUARDER_AUDIO_FILE=/absolute/path/to/16k_zh_tw_news.pcm
-task asr-guarder-test EXTENSION=yating_asr_python -- \
-  -k test_connection_status
-```
-
-本次驗證已逐項通過 result、dump、finalize、metrics、timestamp、connection
-status/timing、reconnect、vendor error、same-session finalize/reconnect 與
-long-duration 等適用案例；之後的日常回歸只跑離線 suite，除非另有明確
-live-service 額度。
+開發期間曾以本機 proposed profile 逐項驗證 result、dump、finalize、metrics、
+timestamp、connection status/timing、reconnect、vendor error、same-session
+finalize/reconnect 與 long-duration；這是歷史驗證紀錄，不代表本 PR 修改或
+新增共用 guarder 測試。
 
 最後執行：
 
@@ -1021,8 +1008,8 @@ availability 數字。
 7. **Recovery gate**：unlimited default transient recovery、opt-in bounded
    retry、epoch guard、no retry after fatal/stop 全綠。
 8. **External gate**：一次、無重試的真實台語 Yating wire validation 已通過。
-9. **Guarder gate**：適用的 TEN 共用規範案例已逐項通過；multi-language
-   依 capability 跳過。
+9. **Guarder gate**：歷史本機驗證已完成；共用 guarder integration 需另案
+   評估，不作為本 PR 的變更或 merge gate。
 10. **Graph gate**：voice-assistant smoke test 不在本 PR 範圍。
 
 前一 gate 未通過時不進入下一層整合，避免把 protocol、TEN lifecycle 和
@@ -1045,10 +1032,8 @@ graph wiring 問題混在同一個失敗裡。
    timeout fallback。
 9. 完成 single-owner reconnect、epoch guard 和 cleanup。
 10. 跑最低七項與新增的 standalone tests。
-11. 跑離線測試、lint 和 format；live ASR guarder 只在人工核准後逐項執行，
-    任一失敗即停止。
-12. voice-assistant example graph 不在本 PR 範圍；extension 與共用 guarder
-    驗證不依賴完整 graph。
+11. 跑離線測試、lint 和 format；本 PR 不修改或執行共用 ASR guarder。
+12. voice-assistant example graph 與共用 guarder integration 不在本 PR 範圍。
 
 ## 17. 真實服務驗證清單
 
@@ -1091,23 +1076,23 @@ extension；不能只在程式碼裡加入無文件的特殊判斷。
   timeout fallback 假裝辨識成功。
 - transient reconnect 無風暴、fatal/stop 後不重連、舊 callback 無效。
 - 最低七項 standalone tests、新增 lifecycle tests 與 targeted
-  format/lint 全部通過；適用的 live guarder 已逐項通過，multi-language
-  依 capability 跳過。
+  format/lint 全部通過；共用 guarder integration 另案評估。
 - README 清楚列出 `YATING_ASR_API_KEY`、pipeline、custom model、hotword
   不支援、finalize mode、endpoint 狀態與限制。
 
 ## 19. 額度安全與目前驗證狀態
 
-截至 2026-11-28，驗證狀態如下：
+截至 2026-12-02，驗證狀態如下：
 
-- Extension-local clean-checkout suite：42 passed、2 skipped；HTTP/WebSocket
+- Extension-local clean-checkout suite：62 passed、2 skipped；HTTP/WebSocket
   皆為 mock，包含真實 `AsyncExtensionTester` runtime path。兩個 skip 是明確
   opt-in 的 live service case 與未提交本機 WAV 才執行的 cadence case。
 - 台語 live acceptance：16 kHz mono PCM16 新聞音訊使用
   `asr-zh-tw-std`，取得 non-empty final、`asr_eof=true` 與 `zh-TW` 結果。
-- TEN ASR guarder：connection status/timing、result、dump、finalize、metrics、
-  timestamp、reconnect、vendor error、same-session finalize/reconnect 與
-  long-duration 等適用案例已逐項通過；multi-language capability skip。
+- 歷史本機 guarder 驗證：connection status/timing、result、dump、finalize、
+  metrics、timestamp、reconnect、vendor error、same-session
+  finalize/reconnect 與 long-duration 曾逐項通過；相關 provider profile
+  不納入本 PR，需另案評估。
 - 開發期間包含前置驗證累計約 14 次真實服務驗證；本 PR 的 live 額度驗證
   已結束，不再為整理 diff、文件或提交內容呼叫 Yating。
 
@@ -1118,8 +1103,8 @@ extension；不能只在程式碼裡加入無文件的特殊判斷。
    session，會以 `offline_test_network_blocked` 阻止網路。
 2. Opt-in live integration test 先驗證 WAV 格式與關鍵詞，再讀取 key；測試
    限制一個 token request，並停用 reconnect。
-3. Guarder 的台語 PCM preflight 在 extension 啟動前執行；case 必須逐項且
-   經人工核准。任何失敗都先修正 mock／程式，不以重跑碰運氣。
+3. 本 PR 不提供共用 guarder provider routing；maintainer 核准前不可用預設
+   英文 profile 對 Yating 執行 live case。
 4. 真實 graph smoke 不在本 PR 範圍，也不應為本次提交再消耗 token。
 
 ## 20. Pull Request 與合併狀態
@@ -1160,10 +1145,12 @@ required review、pending checks 或 failed checks，不能解讀為程式碼衝
 | `329e37726` | `feat(asr): add yating streaming asr extension` |
 | `e17e82875` | `test(asr): add provider-aware asr guarder profiles` |
 | `30fcb77b4` | `docs(asr): document yating integration validation` |
+| `e10c11997` | `test(asr): remove unapproved guarder changes (#2432)` |
 
-PR scope 包含 Yating extension、extension-local tests、
-provider-aware ASR guarder routing/capability、README 與本設計文件。台語 WAV、
-raw PCM、API key、generated `.ten` runtime 和其他工作樹專案均未提交。
+PR scope 包含 Yating extension、extension-local tests、README 與本設計文件。
+共用 ASR guarder provider routing/capability 變更已移出 PR，等待另案評估。
+台語 WAV、raw PCM、API key、generated `.ten` runtime 和其他工作樹專案均未
+提交。
 
 ### 20.3 CI snapshot
 

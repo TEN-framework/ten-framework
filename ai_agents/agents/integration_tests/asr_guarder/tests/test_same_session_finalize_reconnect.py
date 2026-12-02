@@ -17,6 +17,7 @@ from ten_runtime import (
 )
 import asyncio
 import json
+import os
 
 
 AUDIO_CHUNK_SIZE = 320
@@ -24,6 +25,7 @@ FRAME_INTERVAL_MS = 10
 RESULT_WAIT_TIMEOUT_SECS = 15
 FINALIZE_WAIT_TIMEOUT_SECS = 10
 
+CONFIG_FILE = "property_en.json"
 SESSION_ID = "test_same_session_finalize_reconnect_session_123"
 EXPECTED_LANGUAGE = "en-US"
 
@@ -351,24 +353,28 @@ class SameSessionFinalizeReconnectTester(AsyncExtensionTester):
 
 
 def test_same_session_finalize_reconnect(
-    extension_name: str,
-    asr_profile: Any,
-    asr_config: dict[str, Any],
-    asr_audio_file: str,
+    extension_name: str, config_dir: str
 ) -> None:
-    audio_file_path = asr_audio_file
-    config = asr_config
+    audio_file_path = os.path.join(
+        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
+    )
+    config_file_path = os.path.join(config_dir, CONFIG_FILE)
+    if not os.path.exists(config_file_path):
+        raise FileNotFoundError(f"Config file not found: {config_file_path}")
+
+    with open(config_file_path, "r") as f:
+        config: dict[str, Any] = json.load(f)
 
     print(f"Using test configuration: {config}")
     print(f"Audio file path: {audio_file_path}")
     print(
-        f"Expected results: language='{asr_profile.expected_language}', session_id='{SESSION_ID}'"
+        f"Expected results: language='{EXPECTED_LANGUAGE}', session_id='{SESSION_ID}'"
     )
 
     tester = SameSessionFinalizeReconnectTester(
         audio_file_path=audio_file_path,
         session_id=SESSION_ID,
-        expected_language=asr_profile.expected_language,
+        expected_language=EXPECTED_LANGUAGE,
     )
     tester.set_test_mode_single(extension_name, json.dumps(config))
     error = tester.run()

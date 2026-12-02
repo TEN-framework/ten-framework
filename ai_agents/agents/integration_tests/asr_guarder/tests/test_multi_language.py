@@ -18,7 +18,6 @@ from ten_runtime import (
 import json
 import asyncio
 import os
-import pytest
 
 
 # Constants for audio configuration
@@ -315,15 +314,8 @@ class MultiLanguageAsrTester(AsyncExtensionTester):
         ten_env.log_info("Test stopped")
 
 
-def test_multi_language(
-    extension_name: str, config_dir: str, asr_profile: Any
-) -> None:
+def test_multi_language(extension_name: str, config_dir: str) -> None:
     """Verify multi-language ASR extension functionality."""
-
-    if not asr_profile.supports_multi_language:
-        pytest.skip(
-            f"{extension_name} does not support switching languages in one ASR configuration"
-        )
 
     # Build test configurations based on extension capabilities
     test_configs = [

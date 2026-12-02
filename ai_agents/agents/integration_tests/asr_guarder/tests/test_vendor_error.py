@@ -286,13 +286,13 @@ class VendorErrorTester(AsyncExtensionTester):
         )
 
 
-def test_vendor_error(
-    extension_name: str, config_dir: str, asr_audio_file: str
-) -> None:
+def test_vendor_error(extension_name: str, config_dir: str) -> None:
     """Test ASR vendor error detection with invalid credentials."""
 
     # Audio file path
-    audio_file_path = asr_audio_file
+    audio_file_path = os.path.join(
+        os.path.dirname(__file__), "test_data/16k_en_us.pcm"
+    )
 
     # Get config file path
     config_file_path = os.path.join(config_dir, DEFAULT_CONFIG_FILE)
