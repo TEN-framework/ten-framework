@@ -70,6 +70,12 @@ core/src/ten_runtime/binding/nodejs/build
 .cache
 *.code-workspace
 
+# Local credential file used by opt-in vendor tests
+/key
+
+# Local one-off Yating wire probe
+/ai_agents/agents/scripts/yating_asr_wire_spike.py
+
 # ccls cache files
 .ccls-cache/
 

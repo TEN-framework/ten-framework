@@ -47,12 +47,38 @@ def _normalize(value: str) -> str:
 
 
 def _load_live_audio(audio_file: Path) -> bytes:
-    with wave.open(str(audio_file), "rb") as wav_file:
-        assert wav_file.getcomptype() == "NONE"
-        assert wav_file.getframerate() == SAMPLE_RATE
-        assert wav_file.getnchannels() == 1
-        assert wav_file.getsampwidth() == BYTES_PER_SAMPLE
-        return wav_file.readframes(wav_file.getnframes())
+    if audio_file.suffix.lower() != ".wav":
+        raise ValueError("live audio must be a WAV file")
+    try:
+        with wave.open(str(audio_file), "rb") as wav_file:
+            if wav_file.getcomptype() != "NONE":
+                raise ValueError("WAV must contain uncompressed PCM")
+            if wav_file.getframerate() != SAMPLE_RATE:
+                raise ValueError("WAV sample rate must be 16000 Hz")
+            if wav_file.getnchannels() != 1:
+                raise ValueError("WAV must be mono")
+            if wav_file.getsampwidth() != BYTES_PER_SAMPLE:
+                raise ValueError("WAV samples must be signed 16-bit PCM")
+            pcm = wav_file.readframes(wav_file.getnframes())
+    except (EOFError, wave.Error) as error:
+        raise ValueError("live audio must be a valid WAV file") from error
+    if not pcm:
+        raise ValueError("live audio must not be empty")
+    if len(pcm) % BYTES_PER_SAMPLE:
+        raise ValueError("PCM16 audio length must be divisible by two")
+    return pcm
+
+
+def _load_live_api_key(key_file: Path) -> str:
+    try:
+        api_key = key_file.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise ValueError("Yating API key file is unavailable") from error
+    if not api_key:
+        raise ValueError("Yating API key file is empty")
+    if "\n" in api_key or "\r" in api_key:
+        raise ValueError("Yating API key file must contain exactly one line")
+    return api_key
 
 
 def _property(api_key: str) -> dict:
@@ -233,6 +259,74 @@ class LiveYatingTester(AsyncExtensionTester):
         )
 
 
+def _write_wav(
+    path: Path,
+    *,
+    sample_rate: int = SAMPLE_RATE,
+    channels: int = 1,
+    sample_width: int = BYTES_PER_SAMPLE,
+) -> bytes:
+    pcm = b"\x01\x02" * SAMPLES_PER_FRAME
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setframerate(sample_rate)
+        wav_file.setnchannels(channels)
+        wav_file.setsampwidth(sample_width)
+        wav_file.writeframes(pcm)
+    return pcm
+
+
+def test_live_wav_loader_strips_header_and_accepts_yating_audio_format(
+    tmp_path,
+):
+    path = tmp_path / "taiwanese.wav"
+    pcm = _write_wav(path)
+
+    assert _load_live_audio(path) == pcm
+
+
+@pytest.mark.parametrize(
+    "parameters,match",
+    [
+        ({"sample_rate": 8_000}, "16000"),
+        ({"channels": 2}, "mono"),
+        ({"sample_width": 1}, "16-bit"),
+    ],
+)
+def test_live_wav_loader_rejects_audio_that_would_waste_a_request(
+    tmp_path, parameters, match
+):
+    path = tmp_path / "invalid.wav"
+    _write_wav(path, **parameters)
+
+    with pytest.raises(ValueError, match=match):
+        _load_live_audio(path)
+
+
+def test_live_transcript_normalization_supports_taiwanese_keywords():
+    transcript = _normalize("南投縣，鄉土教材！")
+
+    assert _normalize("南投縣") in transcript
+    assert _normalize("鄉土 教材") in transcript
+
+
+def test_live_audio_preflight_rejects_unverifiable_raw_pcm(tmp_path):
+    path = tmp_path / "taiwanese.pcm"
+    path.write_bytes(b"\x01\x02" * SAMPLES_PER_FRAME)
+
+    with pytest.raises(ValueError, match="WAV"):
+        _load_live_audio(path)
+
+
+def test_missing_live_api_key_error_does_not_disclose_path(tmp_path):
+    key_file = tmp_path / "private-yating-credential"
+
+    with pytest.raises(ValueError) as error:
+        _load_live_api_key(key_file)
+
+    assert "API key file is unavailable" in str(error.value)
+    assert str(key_file) not in str(error.value)
+
+
 @pytest.mark.skipif(
     os.environ.get(LIVE_TEST_ENV) != "1",
     reason="real Yating validation requires explicit opt-in",
@@ -242,7 +336,6 @@ def test_live_taiwanese_wav_through_ten_to_yating(ten_runtime_app, monkeypatch):
     key_file_value = os.environ.get(LIVE_KEY_FILE_ENV, "")
     assert key_file_value, f"{LIVE_KEY_FILE_ENV} is required"
     key_file = Path(key_file_value)
-    assert key_file.is_file(), f"key file does not exist: {key_file}"
     audio_file_value = os.environ.get(LIVE_AUDIO_FILE_ENV, "")
     assert audio_file_value, f"{LIVE_AUDIO_FILE_ENV} is required"
     audio_file = Path(audio_file_value)
@@ -254,11 +347,8 @@ def test_live_taiwanese_wav_through_ten_to_yating(ten_runtime_app, monkeypatch):
         if keyword.strip()
     )
     assert expected_keywords, f"{LIVE_EXPECTED_KEYWORDS_ENV} is required"
-    api_key = key_file.read_text(encoding="utf-8").strip()
-    assert api_key, "Yating API key file is empty"
-    assert "\n" not in api_key and "\r" not in api_key
     pcm = _load_live_audio(audio_file)
-    assert pcm and len(pcm) % BYTES_PER_SAMPLE == 0
+    api_key = _load_live_api_key(key_file)
 
     monkeypatch.delenv("YATING_ASR_TEST_MODE", raising=False)
     monkeypatch.delenv("YATING_ASR_API_KEY", raising=False)

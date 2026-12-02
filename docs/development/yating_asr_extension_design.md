@@ -255,8 +255,7 @@ ai_agents/agents/ten_packages/extension/yating_asr_python/
     ├── test_reconnect.py
     ├── test_live_service.py
     ├── test_ten_runtime.py
-    ├── test_vendor_error.py
-    └── test_wire_spike.py
+    └── test_vendor_error.py
 ```
 
 職責分工：
@@ -815,6 +814,7 @@ suite 結束時 close app 並 join thread。
 | TEN standalone | mock | 真實 extension lifecycle 與 message contract | 每次修改 |
 | ASR guarder profile | 無網路 | provider routing、音訊 preflight、capability skip | 每次修改 |
 | ASR guarder case | 真實 Yating | framework contract | 逐項、人工核准額度後 |
+| Taiwanese live test | 真實 Yating | 台語模型、final/EOF、關鍵詞 | 人工批准一次 token 後 |
 | Example smoke | 真實 Yating | graph wiring、RTC 到 ASR end-to-end | 另行核准額度後 |
 
 Client unit test 可以直接測純函式和 `YatingClient`，但不能取代 standalone
@@ -1056,7 +1056,8 @@ Yating 公開文件沒有完全定義所有 wire 細節，因此以 opt-in exten
 integration test 記錄實際行為。該測試要求明確的 live opt-in、key file、
 16 kHz mono PCM16 台語 WAV 與預期關鍵詞，限制一次 token request 且停用
 reconnect。預設 `tests/bin/start` 會移除所有 live opt-in，因此不會誤觸真實
-服務。
+服務。離線 preflight cases 會先驗證 WAV 格式、台語關鍵詞與 key error，
+不讀取 key 內容或呼叫 Yating。
 
 已由目前服務確認：
 
@@ -1115,8 +1116,8 @@ extension；不能只在程式碼裡加入無文件的特殊判斷。
 1. `tests/bin/start` 會移除 API key 與所有 live-test opt-in 環境變數，再設定
    `YATING_ASR_TEST_MODE=offline`。production client 在此模式下若未注入 fake
    session，會以 `offline_test_network_blocked` 阻止網路。
-2. Opt-in live integration test 先驗證 WAV 格式與關鍵詞，並限制一個 token
-   request、一條 WebSocket 且不重試。
+2. Opt-in live integration test 先驗證 WAV 格式與關鍵詞，再讀取 key；測試
+   限制一個 token request，並停用 reconnect。
 3. Guarder 的台語 PCM preflight 在 extension 啟動前執行；case 必須逐項且
    經人工核准。任何失敗都先修正 mock／程式，不以重跑碰運氣。
 4. 真實 graph smoke 不在本 PR 範圍，也不應為本次提交再消耗 token。
@@ -1201,9 +1202,11 @@ Docker examples、from-scratch platforms 與另一個自動 review。文件更�
 
 ### 20.5 2026-12-02 local validation cleanup
 
-依 maintainer 建議，one-off wire-spike script 與其專屬測試已從 PR 移除。
-真實服務驗證由 extension 的 opt-in live integration test 保留；預設 runner
-仍會移除 API key 與所有 live opt-in，不會呼叫 Yating。
+一次性的 `ai_agents/agents/scripts/yating_asr_wire_spike.py` 與根目錄 `key`
+均由 `.gitignore` 排除，不納入 PR。原本 wire-spike 的七項額度安全檢查沒有
+刪除，而是遷移到 `test_live_service.py`，直接覆蓋正式保留的 opt-in 台語
+live test：WAV header／16 kHz／mono／PCM16、台語關鍵詞正規化、拒絕無法驗證
+的 raw PCM，以及 missing-key error 不揭露 credential path。
 
 ### 20.6 2026-11-30 ASR design review remediation
 
@@ -1234,6 +1237,6 @@ timeline coverage 要求。本輪處置如下：
 | Windows collection | `uvloop` import 與 event-loop policy 加上 `sys.platform != "win32"` guard，Windows 保留 asyncio default loop |
 | Missing suites | 新增獨立 `test_connection_status.py`、`test_reconnect_lifecycle.py`、`test_audio_timeline.py`；補齊 stop cancellation、stale callback、cross-connection timestamp、所有 pipeline/language pair、dump enabled/disabled 與 failed-send session ownership |
 
-完整 extension-local offline suite 結果為 55 passed、2 skipped。runner 仍會移除
+完整 extension-local offline suite 結果為 62 passed、2 skipped。runner 仍會移除
 API key 與所有 live opt-in；本輪只使用 fake WebSocket、mock 與 TEN standalone
 runtime，沒有呼叫 Yating 或消耗 one-time token。

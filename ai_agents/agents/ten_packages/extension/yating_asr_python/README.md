@@ -65,8 +65,11 @@ The runner removes `YATING_ASR_API_KEY` and every live-test opt-in variable from
 its environment, then sets `YATING_ASR_TEST_MODE=offline`. The seven
 compatibility areas use Taiwanese configuration and mock transcripts: result
 mapping, dump, finalize, invalid parameters, metrics, reconnect, and vendor
-errors. The source suite also contains an explicitly gated live-service test,
-but the default runner removes all live opt-in variables before collection.
+errors. Seven offline preflight cases protect the opt-in live-service test:
+they validate the 16 kHz mono PCM16 WAV before reading a credential, normalize
+Taiwanese acceptance keywords, and keep missing-key errors free of credential
+paths. The live test itself is skipped unless explicitly enabled and limits the
+run to one token request with reconnect disabled.
 
 The shared ASR guarder has a Yating-specific profile. It selects
 `property_zh_tw.json`, requires a caller-supplied Taiwanese headerless PCM file,
