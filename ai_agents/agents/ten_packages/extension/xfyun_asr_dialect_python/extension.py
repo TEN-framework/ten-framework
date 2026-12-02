@@ -168,6 +168,7 @@ class XfyunDialectASRExtension(
                 "multiFuncData": self.config.multiFuncData,
                 "use_tts": self.config.use_tts,
                 "nrtMode": self.config.nrtMode,
+                "params": self.config.params,
             }
 
             # Create recognition instance with new API
