@@ -65,26 +65,8 @@ The runner removes `YATING_ASR_API_KEY` and every live-test opt-in variable from
 its environment, then sets `YATING_ASR_TEST_MODE=offline`. The seven
 compatibility areas use Taiwanese configuration and mock transcripts: result
 mapping, dump, finalize, invalid parameters, metrics, reconnect, and vendor
-errors. WAV preflight tests also prove that the probe strips the WAV header and
-rejects the wrong sample rate, channel count, or sample width before reading a
-credential.
-
-The live wire probe is separate and opt-in. It is not invoked by
-`./tests/bin/start`:
-
-```bash
-python3 ../../../scripts/yating_asr_wire_spike.py \
-  --audio /absolute/path/to/16k_zh_tw_news.wav \
-  --expected-keyword 南投 \
-  --expected-keyword 鄉土教材
-```
-
-That command performs an offline preflight only. Add `--confirm-live` solely
-after the one-token budget is approved. A confirmed run uses exactly the
-official `asr-zh-tw-std` pipeline, 2000-byte real-time-paced binary frames, at
-most one token request, one WebSocket, and no retry. It succeeds only after a
-non-empty final result, `asr_eof=true`, and every supplied Taiwanese news
-keyword are observed.
+errors. The source suite also contains an explicitly gated live-service test,
+but the default runner removes all live opt-in variables before collection.
 
 The shared ASR guarder has a Yating-specific profile. It selects
 `property_zh_tw.json`, requires a caller-supplied Taiwanese headerless PCM file,
