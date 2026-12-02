@@ -26,7 +26,11 @@ from pcm import StreamingWavToPcm16
 from typecast_tts_python.config import TypecastTTSConfig
 from typecast_tts_python.extension import TypecastTTSExtension
 from typecast_tts_python.typecast_tts import TypecastTTSClient
-from typecast import TypecastError, UnauthorizedError
+from typecast import (
+    TypecastError,
+    UnauthorizedError,
+    UnprocessableEntityError,
+)
 from typecast.models import TTSWithTimestampsResponse
 
 
@@ -144,19 +148,41 @@ def test_client_empty_text_ends_without_request():
 
 
 @pytest.mark.parametrize(
-    ("error", "expected_event"),
+    ("error", "expected_event", "expected_message"),
     [
         (
-            UnauthorizedError("invalid key"),
+            UnauthorizedError("Unauthorized: SPOKEN-WORD"),
             TTS2HttpResponseEventType.INVALID_KEY_ERROR,
+            "Typecast API error: HTTP 401 unauthorized",
         ),
-        (TypecastError("rate limited", 429), TTS2HttpResponseEventType.ERROR),
+        (
+            TypecastError("API request failed: 403, SPOKEN-WORD", 403),
+            TTS2HttpResponseEventType.INVALID_KEY_ERROR,
+            "Typecast API error: HTTP 403 forbidden",
+        ),
+        (
+            TypecastError("Rate limit exceeded: SPOKEN-WORD", 429),
+            TTS2HttpResponseEventType.ERROR,
+            "Typecast API error: HTTP 429 rate limited",
+        ),
+        (
+            TypecastError("API request failed: 503, SPOKEN-WORD", 503),
+            TTS2HttpResponseEventType.ERROR,
+            "Typecast API error: HTTP 503 server error",
+        ),
+        (
+            TypecastError("SPOKEN-WORD"),
+            TTS2HttpResponseEventType.ERROR,
+            "Typecast API error (TypecastError)",
+        ),
     ],
 )
-def test_client_maps_vendor_errors(error, expected_event):
+def test_client_maps_vendor_errors(error, expected_event, expected_message):
+    """Streaming errors are reported by status, never by the vendor body."""
     config = TypecastTTSConfig(params={"api_key": "key", "voice_id": "voice"})
     config.update_params()
-    client = TypecastTTSClient(config, MagicMock())
+    ten_env = MagicMock()
+    client = TypecastTTSClient(config, ten_env)
 
     async def failing_stream(request, chunk_size):
         raise error
@@ -175,7 +201,10 @@ def test_client_maps_vendor_errors(error, expected_event):
             return [event async for event in client.get("hello", "request-id")]
 
     events = asyncio.run(collect())
-    assert events == [(str(error).encode(), expected_event)]
+    assert events == [(expected_message.encode(), expected_event)]
+    logged = " ".join(str(c) for c in ten_env.log_error.call_args_list)
+    assert expected_message in logged
+    assert "SPOKEN-WORD" not in logged
 
 
 def test_client_error_that_quotes_the_response_is_not_repeated():
@@ -375,12 +404,12 @@ class TypecastWordsTester(AsyncExtensionTester):
         self.audio_end_received = False
 
     async def on_start(self, ten_env: AsyncTenEnvTester) -> None:
-        for text, text_input_end in self.segments:
+        for text, text_input_end, *segment_metadata in self.segments:
             tts_input = TTSTextInput(
                 request_id="tts_request_1",
                 text=text,
                 text_input_end=text_input_end,
-                metadata=self.metadata,
+                metadata={**self.metadata, **dict(*segment_metadata)},
             )
             data = Data.create("tts_text_input")
             data.set_property_from_json(None, tts_input.model_dump_json())
@@ -710,6 +739,192 @@ def test_enable_words_is_not_sent_to_typecast():
     assert events[-1] == (None, TTS2HttpResponseEventType.END)
     request = mock_client.text_to_speech_with_timestamps.await_args.args[0]
     assert "enable_words" not in request.model_dump()
+
+
+def test_enable_words_vendor_error_does_not_repeat_the_response_body():
+    """An HTTP 422 echoes the request text; the timestamps path must report
+    the status alone, in both the log and the emitted error."""
+    config = TypecastTTSConfig(
+        params={"api_key": "key", "voice_id": "voice"}, enable_words=True
+    )
+    config.update_params()
+    ten_env = MagicMock()
+    client = TypecastTTSClient(config, ten_env)
+    mock_client = make_mock_sdk(
+        [
+            UnprocessableEntityError(
+                "Validation error: {'input': 'SPOKEN-WORD is too long'}"
+            )
+        ]
+    )
+
+    async def collect():
+        with patch(
+            "typecast_tts_python.typecast_tts.AsyncTypecast",
+            return_value=mock_client,
+        ):
+            return [
+                event async for event in client.get("SPOKEN-WORD", "request-id")
+            ]
+
+    events = asyncio.run(collect())
+    assert events == [
+        (
+            b"Typecast API error: HTTP 422 unprocessable request",
+            TTS2HttpResponseEventType.ERROR,
+        )
+    ]
+    logged = " ".join(
+        str(c)
+        for method in (ten_env.log_error, ten_env.log_warn, ten_env.log_info)
+        for c in method.call_args_list
+    )
+    assert "HTTP 422" in logged
+    assert "SPOKEN-WORD" not in logged
+
+
+def test_enable_words_echoes_the_callers_sequence_ids():
+    # The caller numbered 1 and 3 itself (text kept out of speech), so the
+    # spoken segments are 0, 2 and 4 and the closing segment is 5.
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(b"\x01\x00" * 100, [(text, 0.0, 0.001)])
+            for text in ("First.", "Second.", "Third.")
+        ]
+    )
+    tester = TypecastWordsTester(
+        [
+            ("First.", False, {"turn_seq_id": 0}),
+            ("Second.", False, {"turn_seq_id": 2}),
+            ("Third.", False, {"turn_seq_id": 4}),
+            ("", True, {"turn_seq_id": 5}),
+        ],
+        metadata={"turn_id": 7},
+    )
+
+    run_words_tester(tester, mock_client)
+
+    assert [
+        (r["metadata"]["turn_seq_id"], r["metadata"]["turn_status"])
+        for r in tester.text_results
+    ] == [(0, 0), (2, 0), (4, 0), (5, 1)]
+    assert [r["text_result_end"] for r in tester.text_results] == [
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert all(r["metadata"]["turn_id"] == 7 for r in tester.text_results)
+
+
+def test_enable_words_blank_segment_keeps_the_sequence_contiguous():
+    # A blank segment produces no audio, but its ID still gets a result, or
+    # a caller ordering results by ID would wait for it.
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(b"\x01\x00" * 100, [(text, 0.0, 0.001)])
+            for text in ("one", "two.")
+        ]
+    )
+    tester = TypecastWordsTester(
+        [
+            ("one", False, {"turn_seq_id": 0}),
+            (" ", False, {"turn_seq_id": 1}),
+            ("two.", True, {"turn_seq_id": 2}),
+        ]
+    )
+
+    run_words_tester(tester, mock_client)
+
+    assert mock_client.text_to_speech_with_timestamps.await_count == 2
+    assert [r["metadata"]["turn_seq_id"] for r in tester.text_results] == [
+        0,
+        1,
+        2,
+    ]
+    assert tester.text_results[1]["words"] == []
+    assert tester.text_results[1]["text_result_end"] is False
+
+
+class TypecastFlushTester(TypecastWordsTester):
+    """Flushes while the first request's synthesis is stalled, then sends a
+    second request, which must not wait for the stalled one."""
+
+    def __init__(self, first_request_started: threading.Event):
+        super().__init__([])
+        self.first_request_started = first_request_started
+        self.flush_end_received = False
+        self.audio_end_request_ids = []
+
+    async def _send_text(self, ten_env, request_id, text) -> None:
+        tts_input = TTSTextInput(
+            request_id=request_id, text=text, text_input_end=True
+        )
+        data = Data.create("tts_text_input")
+        data.set_property_from_json(None, tts_input.model_dump_json())
+        await ten_env.send_data(data)
+
+    async def on_start(self, ten_env: AsyncTenEnvTester) -> None:
+        asyncio.create_task(self._stop_on_timeout(ten_env))
+        await self._send_text(ten_env, "tts_request_1", "stalled.")
+        await asyncio.get_running_loop().run_in_executor(
+            None, self.first_request_started.wait, 5
+        )
+        flush = Data.create("tts_flush")
+        flush.set_property_from_json(
+            None, json.dumps({"flush_id": "flush_1", "metadata": {}})
+        )
+        await ten_env.send_data(flush)
+
+    async def on_data(self, ten_env: AsyncTenEnvTester, data: Data) -> None:
+        name = data.get_name()
+        self.data_names.append(name)
+        if name == "tts_flush_end":
+            self.flush_end_received = True
+            await self._send_text(ten_env, "tts_request_2", "next.")
+        elif name == "tts_text_result":
+            data_json, _ = data.get_property_to_json()
+            self.text_results.append(json.loads(data_json))
+        elif name == "tts_audio_end":
+            data_json, _ = data.get_property_to_json()
+            request_id = json.loads(data_json)["request_id"]
+            self.audio_end_request_ids.append(request_id)
+            if request_id == "tts_request_2":
+                self.audio_end_received = True
+                ten_env.stop_test()
+
+
+def test_enable_words_flush_cancels_the_request_in_flight():
+    first_request_started = threading.Event()
+    first_request_cancelled = threading.Event()
+    response = make_timestamps_response(
+        b"\x01\x00" * 100, [("next.", 0.0, 0.001)]
+    )
+
+    async def text_to_speech_with_timestamps(request, granularity):
+        if request.text == "stalled.":
+            first_request_started.set()
+            try:
+                # Typecast holds the request open far past the test timeout.
+                await asyncio.sleep(300)
+            except asyncio.CancelledError:
+                first_request_cancelled.set()
+                raise
+        return response
+
+    mock_client = make_mock_sdk()
+    mock_client.text_to_speech_with_timestamps = AsyncMock(
+        side_effect=text_to_speech_with_timestamps
+    )
+    tester = TypecastFlushTester(first_request_started)
+
+    run_words_tester(tester, mock_client)
+
+    assert first_request_cancelled.is_set()
+    assert tester.flush_end_received
+    assert tester.audio_end_request_ids[-1] == "tts_request_2"
+    assert [r["request_id"] for r in tester.text_results] == ["tts_request_2"]
+    assert b"".join(tester.received_audio_chunks) == b"\x01\x00" * 100
 
 
 if __name__ == "__main__":

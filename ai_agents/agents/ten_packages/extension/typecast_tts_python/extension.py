@@ -17,6 +17,14 @@ from .config import TypecastTTSConfig
 from .typecast_tts import TYPECAST_STREAM_SAMPLE_RATE, TypecastTTSClient
 
 
+def _turn_seq_id(t: TTSTextInput) -> int | None:
+    """The sequence ID the caller gave this segment, if it gave one."""
+    seq_id = (t.metadata or {}).get("turn_seq_id")
+    if isinstance(seq_id, int) and not isinstance(seq_id, bool):
+        return seq_id
+    return None
+
+
 class TypecastTTSExtension(AsyncTTS2HttpExtension):
     """Typecast TTS extension using Typecast streaming TTS."""
 
@@ -29,6 +37,8 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
         self._words_turn_seq_id = 0
         self._words_last_end_ms: int | None = None
         self._words_segment_end = False
+        # The caller's sequence ID for the segment being synthesized, if any.
+        self._words_segment_seq_id: int | None = None
         # PCM bytes already sent for the request whose audio is playing.
         self._audio_clock_bytes = 0
 
@@ -45,12 +55,15 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
     async def request_tts(self, t: TTSTextInput) -> None:
         if self.config is not None and self.config.enable_words:
             self._words_segment_end = t.text_input_end
+            self._words_segment_seq_id = _turn_seq_id(t)
             accepted = not (
                 t.request_id == self.current_request_id
                 and self.current_request_finished
             )
-            if accepted and t.text_input_end and not t.text.strip():
-                # No audio follows; close the turn's transcript explicitly.
+            if accepted and not t.text.strip():
+                # No audio follows. Every segment still gets its result, so
+                # the caller's sequence has no gap and the last one closes the
+                # turn's transcript.
                 await self._send_words_result(t.request_id, [])
         await super().request_tts(t)
 
@@ -86,9 +99,15 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
 
         text_result_end = self._words_segment_end
         metadata = dict(self.metadatas.get(request_id) or {})
-        metadata["turn_seq_id"] = self._words_turn_seq_id
+        # The caller numbers a turn's segments, including any it does not
+        # send to TTS; echo that number so its captions stay in order.
+        # Without one, segments are numbered here, in order.
+        turn_seq_id = self._words_segment_seq_id
+        if turn_seq_id is None:
+            turn_seq_id = self._words_turn_seq_id
+        metadata["turn_seq_id"] = turn_seq_id
         metadata["turn_status"] = int(text_result_end)
-        self._words_turn_seq_id += 1
+        self._words_turn_seq_id = turn_seq_id + 1
 
         self.ten_env.log_info(
             f"TypecastTTS: sending text result with {len(words)} words, "

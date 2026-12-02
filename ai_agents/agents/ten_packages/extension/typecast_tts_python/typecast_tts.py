@@ -3,6 +3,7 @@
 # Licensed under the Apache License, Version 2.0.
 # See the LICENSE file for more information.
 #
+import asyncio
 import audioop  # pylint: disable=deprecated-module
 import io
 import wave
@@ -23,6 +24,37 @@ TYPECAST_STREAM_SAMPLE_RATE = 32000
 # Called with (request_id, words) before a segment's audio is yielded. Word
 # times are on the request's audio timeline: 0 is the request's first audio.
 WordsCallback = Callable[[str, list[TTSWord]], Awaitable[None]]
+
+
+# Fixed descriptions of Typecast HTTP statuses. The SDK's own message quotes
+# the response body, which can echo the request text, so it is never sent.
+_STATUS_REASONS = {
+    400: "bad request",
+    401: "unauthorized",
+    402: "payment required",
+    403: "forbidden",
+    404: "not found",
+    422: "unprocessable request",
+    429: "rate limited",
+}
+
+
+def vendor_error_message(error: Exception) -> str:
+    """A description of a failed request that never quotes the response."""
+    if not isinstance(error, TypecastError):
+        # A response that fails validation or decoding can be quoted in the
+        # exception, so only its type goes out.
+        return f"Typecast response could not be read ({type(error).__name__})"
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int):
+        return f"Typecast API error ({type(error).__name__})"
+    if status in _STATUS_REASONS:
+        reason = _STATUS_REASONS[status]
+    elif 500 <= status < 600:
+        reason = "server error"
+    else:
+        reason = "request failed"
+    return f"Typecast API error: HTTP {status} {reason}"
 
 
 def wav_to_pcm(audio: bytes) -> bytes:
@@ -76,6 +108,9 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         self.config = config
         self.ten_env = ten_env
         self._is_cancelled = False
+        # The timestamps request in flight, cancelled by a flush so that the
+        # serial TTS queue is released at once rather than when it returns.
+        self._timestamps_request: asyncio.Future | None = None
         self._client: AsyncTypecast | None = None
         self._on_words = on_words
         # PCM bytes already produced for the current request. Word times of
@@ -98,6 +133,8 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
     async def cancel(self):
         self.ten_env.log_debug("TypecastTTS: cancel() called.")
         self._is_cancelled = True
+        if self._timestamps_request is not None:
+            self._timestamps_request.cancel()
 
     async def get(
         self, text: str, request_id: str
@@ -157,15 +194,7 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 yield None, TTS2HttpResponseEventType.END
 
         except Exception as e:  # pylint: disable=broad-exception-caught
-            # A Typecast API error carries the vendor's own message. Anything
-            # else (a response that fails validation, a decode error) can quote
-            # the response, which holds the spoken text, so only its type goes
-            # out.
-            error_message = (
-                str(e)
-                if isinstance(e, TypecastError)
-                else f"Typecast response could not be read ({type(e).__name__})"
-            )
+            error_message = vendor_error_message(e)
             self.ten_env.log_error(
                 f"vendor_error: {error_message} for request_id: {request_id}",
                 category=LOG_CATEGORY_VENDOR,
@@ -192,11 +221,9 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         self.ten_env.log_debug(
             f"TypecastTTS: sending timestamps request for request_id: {request_id}"
         )
-        response = await client.text_to_speech_with_timestamps(
-            request, granularity="word"
-        )
+        response = await self._request_timestamps(client, request)
 
-        if self._is_cancelled:
+        if response is None or self._is_cancelled:
             self.ten_env.log_debug(
                 f"Cancellation detected, dropping TTS audio for request_id: {request_id}"
             )
@@ -251,6 +278,32 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 f"TypecastTTS: sending END event for request_id: {request_id}"
             )
             yield None, TTS2HttpResponseEventType.END
+
+    async def _request_timestamps(
+        self, client: AsyncTypecast, request: TTSRequestWithTimestamps
+    ) -> Any:
+        """The timestamps response, or None if a flush cancelled the request."""
+        if self._is_cancelled:
+            return None
+        task = asyncio.ensure_future(
+            client.text_to_speech_with_timestamps(request, granularity="word")
+        )
+        self._timestamps_request = task
+        try:
+            # wait() does not raise when the task is cancelled by cancel(),
+            # but does when this request is itself cancelled.
+            await asyncio.wait({task})
+        finally:
+            self._timestamps_request = None
+            if not task.done():
+                task.cancel()
+        if task.cancelled():
+            return None
+        if self._is_cancelled:
+            # Completed as the flush arrived; mark any error as retrieved.
+            task.exception()
+            return None
+        return task.result()
 
     async def clean(self):
         self.ten_env.log_debug("TypecastTTS: clean() called.")

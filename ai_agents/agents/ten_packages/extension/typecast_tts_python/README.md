@@ -58,11 +58,18 @@ segment's audio:
   returns 44.1 kHz WAV, which is converted to the 32 kHz output.
 - A `" "` word with `duration_ms` 0 is inserted between words, so the
   concatenated `text` is space separated.
-- `metadata` carries the request metadata plus `turn_seq_id` (0, 1, 2, ... per
-  request) and `turn_status` (1 on the result that ends the request, else 0).
+- `metadata` carries the request metadata plus `turn_seq_id` and
+  `turn_status` (1 on the result that ends the request, else 0). If the
+  segment's `tts_text_input` metadata has a `turn_seq_id`, its result carries
+  that value, so a caller that numbers text it does not send to TTS keeps its
+  captions in order; otherwise segments are numbered 0, 1, 2, ... per request.
 - `text_result_end` is `true` on the result for the segment with
-  `text_input_end`. If that final segment has no text, an empty result with
-  `text_result_end: true` is sent so the transcript is closed.
+  `text_input_end`. A segment with no text gets an empty result, so the
+  sequence has no gap and an empty final segment still closes the transcript.
+
+A flush cancels the timestamps request in flight, so the next request starts
+at once. Typecast API errors are reported by HTTP status only; the response
+body, which can repeat the request text, is neither logged nor sent.
 
 `enable_words` is not sent to Typecast. With it disabled the extension uses the
 streaming endpoint and sends no text results.
