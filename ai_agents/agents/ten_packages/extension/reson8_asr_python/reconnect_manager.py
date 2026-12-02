@@ -1,9 +1,8 @@
 class ReconnectBudget:
-    """Bounded reconnect attempts with exponential backoff.
+    """Reconnect attempts with exponential backoff.
 
-    The budget refills only when a session has stayed up long enough to count
-    as a recovery, so a vendor that accepts and then drops every session
-    cannot keep the extension reconnecting for ever.
+    A max_attempts of 0 or less retries for ever. The count restarts after
+    every successful handshake.
     """
 
     def __init__(
@@ -15,7 +14,7 @@ class ReconnectBudget:
         self.attempts = 0
 
     def can_retry(self) -> bool:
-        return self.attempts < self.max_attempts
+        return self.max_attempts <= 0 or self.attempts < self.max_attempts
 
     def next_delay(self) -> float:
         self.attempts += 1

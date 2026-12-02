@@ -24,11 +24,10 @@ CLOSE_TIMEOUT_S = 1.0
 AUDIO_BUFFER_BYTE_LIMIT = 10 * 1024 * 1024
 
 DEFAULT_FINALIZE_TIMEOUT_MS = 1000
-RECONNECT_MAX_ATTEMPTS = 10
+# 0 retries for ever; a positive limit ends in a fatal error.
+DEFAULT_RECONNECT_MAX_ATTEMPTS = 0
 DEFAULT_RECONNECT_DELAY_MS = 500
 RECONNECT_MAX_DELAY_S = 4.0
-# A session must stay up this long before the reconnect budget refills.
-STABLE_CONNECTION_S = 30.0
 # Three sessions in a row that close this soon after opening are fatal:
 # the vendor accepts some invalid sessions and then closes them at once.
 FAST_CLOSE_S = 1.0

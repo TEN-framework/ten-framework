@@ -1,4 +1,6 @@
 import asyncio
+import copy
+import json
 import os
 import re
 import time
@@ -23,7 +25,7 @@ from ten_ai_base.message import (
 )
 from ten_ai_base.struct import ASRWord
 from ten_ai_base.utils import redact_headers
-from ten_runtime import AsyncTenEnv, AudioFrame
+from ten_runtime import AsyncTenEnv, AudioFrame, Data
 
 from .config import Reson8Config, Session, report_language
 from .const import (
@@ -31,15 +33,14 @@ from .const import (
     BATCH_BYTES,
     BYTES_PER_MS,
     CLOSE_TIMEOUT_S,
+    DEFAULT_RECONNECT_MAX_ATTEMPTS,
     DUMP_FILE_NAME,
     FAST_CLOSE_LIMIT,
     FAST_CLOSE_S,
     FATAL_HTTP_STATUSES,
     MODULE_NAME_ASR,
-    RECONNECT_MAX_ATTEMPTS,
     RECONNECT_MAX_DELAY_S,
     SAMPLE_RATE,
-    STABLE_CONNECTION_S,
     VENDOR,
 )
 from .reconnect_manager import ReconnectBudget
@@ -61,6 +62,8 @@ class _Finalize:
     timer: asyncio.Task[None] | None = None
     # Index of the last audio frame received before this finalize.
     target: int = 0
+    # Echoed in asr_finalize_end: later audio may carry another session.
+    metadata: dict[str, Any] | None = None
 
 
 class Reson8ASRExtension(AsyncASRBaseExtension):
@@ -70,12 +73,15 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
         self.session: Session | None = None
         self._init_error: str | None = None
         self._connection: Reson8Connection | None = None
+        # The one connection whose callbacks are acted on, published or not.
+        self._live: Reson8Connection | None = None
+        self._finalize_metadata: dict[str, Any] | None = None
         self._connecting = False
         self._stopping = False
         self._fatal = False
         self._dumper: Dumper | None = None
         self._budget = ReconnectBudget(
-            RECONNECT_MAX_ATTEMPTS,
+            DEFAULT_RECONNECT_MAX_ATTEMPTS,
             0.5,
             RECONNECT_MAX_DELAY_S,
         )
@@ -117,6 +123,7 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
         self._budget.base_delay_s = (
             max(0, self.config.reconnect_delay_ms) / 1000
         )
+        self._budget.max_attempts = self.config.reconnect_max_attempts
         self._log_config(ten_env, self.config, self.session)
         if self.config.dump:
             self._dumper = Dumper(
@@ -132,6 +139,7 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
     ) -> None:
         ten_env.log_info(
             f"config: dump={config.dump}, finalize_timeout_ms={config.finalize_timeout_ms}, "
+            f"reconnect_max_attempts={config.reconnect_max_attempts}, "
             f"session: {session.summary()}, "
             f"url: {session.safe_url()}, headers: {sorted(redact_headers(session.headers) or {})}",
             category=LOG_CATEGORY_KEY_POINT,
@@ -157,6 +165,8 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
         return {
             "model": self.session.model,
             "language": ",".join(self.session.languages) or "auto",
+            # Without the query: phrases can be names.
+            "url": self.session.safe_url().split("?")[0],
         }
 
     @override
@@ -235,8 +245,13 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
 
     async def _open(self, session: Session) -> None:
         connection = Reson8Connection(
-            session, self._on_message, self._on_closed
+            session,
+            lambda message: self._on_message(connection, message),
+            lambda code, reason, clean: self._on_closed(
+                connection, code, reason, clean
+            ),
         )
+        self._live = connection
         self._connect_started = time.monotonic()
         try:
             await connection.open()
@@ -265,6 +280,7 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
             category=LOG_CATEGORY_VENDOR,
         )
         await self.on_connected()
+        self._budget.refill()
         await self.send_connect_delay_metrics(
             int((self._opened_at - self._connect_started) * 1000),
         )
@@ -291,7 +307,16 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
         if not fatal:
             self._schedule_reconnect()
 
-    async def _on_closed(self, code: int | None, reason: str) -> None:
+    async def _on_closed(
+        self,
+        connection: Reson8Connection,
+        code: int | None,
+        reason: str,
+        clean: bool,
+    ) -> None:
+        if connection is not self._live:
+            return  # a connection already replaced
+        self._live = None
         self._connection = None
         self._generation += 1
         await self._complete_all()
@@ -299,8 +324,6 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
             await self.on_disconnected(message="stopped")
             return
         lived = time.monotonic() - self._opened_at
-        if lived >= STABLE_CONNECTION_S:
-            self._budget.refill()
         self._fast_closes = self._fast_closes + 1 if lived < FAST_CLOSE_S else 0
         fatal = self._fast_closes >= FAST_CLOSE_LIMIT
         if fatal:
@@ -312,7 +335,9 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
             f"vendor_status_changed: closed {code} {message}",
             category=LOG_CATEGORY_VENDOR,
         )
-        await self._report(message, fatal=fatal, code=str(code or 1006))
+        # A completed closing handshake is not an error; it still reconnects.
+        if fatal or not clean:
+            await self._report(message, fatal=fatal, code=str(code or 1006))
         await self.on_disconnected(code=code or 0, message=message)
         if not fatal:
             self._schedule_reconnect()
@@ -349,6 +374,7 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
             await self._send_batch(connection)
             await connection.close(STOP_TIMEOUT_S)
             self._connection = None
+        self._live = None
 
     # ---------- audio ----------
 
@@ -425,13 +451,37 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
     # ---------- finalize ----------
 
     @override
+    async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
+        if data.get_name() == "asr_finalize":
+            raw, err = data.get_property_to_json("metadata")
+            try:
+                metadata = None if err else json.loads(raw or "null")
+            except ValueError:
+                metadata = None
+            if isinstance(metadata, dict):
+                self._finalize_metadata = metadata
+        try:
+            await super().on_data(ten_env, data)
+        finally:
+            self._finalize_metadata = None
+
+    @override
     async def finalize(self, session_id: str | None) -> None:
-        assert self.config is not None
         self._seq += 1
         connected = self.is_connected()
+        metadata = copy.deepcopy(self._finalize_metadata or self.metadata or {})
+        if session_id is not None:
+            metadata.setdefault("session_id", session_id)
         entry = _Finalize(
-            str(self._seq), self.finalize_id, flushless=not connected
+            str(self._seq),
+            self.finalize_id,
+            flushless=not connected,
+            metadata=metadata,
         )
+        if self._refusal() is not None:
+            # No connection will come to confirm it.
+            await self._complete(entry)
+            return
         self._pending.append(entry)
         entry.timer = asyncio.create_task(self._deadline(entry))
         connection = self._connection
@@ -477,7 +527,13 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
         ):
             entry.timer.cancel()
         self.finalize_id = entry.finalize_id
-        await self.send_asr_finalize_end()
+        latest, self.metadata = self.metadata, entry.metadata
+        try:
+            await self.send_asr_finalize_end()
+        finally:
+            # Unless a frame replaced it meanwhile.
+            if self.metadata is entry.metadata:
+                self.metadata = latest
 
     async def _complete_all(self) -> None:
         for entry in list(self._pending):
@@ -498,7 +554,11 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
 
     # ---------- results ----------
 
-    async def _on_message(self, message: dict[str, Any]) -> None:
+    async def _on_message(
+        self, connection: Reson8Connection, message: dict[str, Any]
+    ) -> None:
+        if connection is not self._live:
+            return
         kind = message.get("type")
         self.ten_env.log_info(
             f"vendor_message: type={kind} final={message.get('is_final')} "

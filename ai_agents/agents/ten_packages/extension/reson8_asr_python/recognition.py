@@ -27,8 +27,9 @@ from .const import (
 )
 
 OnMessage = Callable[[dict[str, Any]], Awaitable[None]]
-# (close code, reason) once per connection, after every message before it.
-OnClosed = Callable[[int | None, str], Awaitable[None]]
+# (close code, reason, clean) once per connection, after every message before
+# it. clean is a completed closing handshake (ConnectionClosedOK).
+OnClosed = Callable[[int | None, str, bool], Awaitable[None]]
 
 
 class ConnectRejectedError(Exception):
@@ -41,9 +42,10 @@ class ConnectRejectedError(Exception):
 
 
 class _Closed:
-    def __init__(self, code: int | None, reason: str) -> None:
+    def __init__(self, code: int | None, reason: str, clean: bool) -> None:
         self.code = code
         self.reason = reason
+        self.clean = clean
 
 
 class Reson8Connection:
@@ -187,6 +189,7 @@ class Reson8Connection:
 
     async def _read(self) -> None:
         assert self._ws is not None
+        clean = False
         try:
             async for raw in self._ws:
                 message = _parse(raw)
@@ -196,6 +199,10 @@ class Reson8Connection:
                     await self._fail("dispatch backlog")
                     break
                 self._inbox.put_nowait(message)
+            else:
+                # Iteration ends only on ConnectionClosedOK; a close we
+                # started after a failure is not a clean one.
+                clean = not self._failure
         except ConnectionClosed:
             pass
         except Exception as e:
@@ -204,7 +211,7 @@ class Reson8Connection:
             await self._fail("")
             code = self._ws.close_code
             self._inbox.put_nowait(
-                _Closed(code, self._failure or self._close_reason())
+                _Closed(code, self._failure or self._close_reason(), clean)
             )
 
     def _close_reason(self) -> str:
@@ -215,7 +222,7 @@ class Reson8Connection:
         while True:
             item = await self._inbox.get()
             if isinstance(item, _Closed):
-                await self._on_closed(item.code, item.reason)
+                await self._on_closed(item.code, item.reason, item.clean)
                 return
             await self._on_message(item)
 

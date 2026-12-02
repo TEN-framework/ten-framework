@@ -15,6 +15,7 @@ from .const import (
     DEFAULT_FINALIZE_TIMEOUT_MS,
     DEFAULT_MODEL,
     DEFAULT_RECONNECT_DELAY_MS,
+    DEFAULT_RECONNECT_MAX_ATTEMPTS,
     DEFAULT_URL,
     DROPPED_KEYS,
     LANGUAGE_ALIASES,
@@ -121,6 +122,7 @@ class Reson8Config(BaseModel):
     )
     finalize_timeout_ms: int = DEFAULT_FINALIZE_TIMEOUT_MS
     reconnect_delay_ms: int = DEFAULT_RECONNECT_DELAY_MS
+    reconnect_max_attempts: int = DEFAULT_RECONNECT_MAX_ATTEMPTS
     language: str | None = ""
     hotwords: list[str] | None = None
     # The ASR interface also declares these at the top level; params win.

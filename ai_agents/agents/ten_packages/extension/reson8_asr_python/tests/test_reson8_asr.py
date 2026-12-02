@@ -12,6 +12,7 @@ nothing reaches the real service.
 
 import asyncio
 import json
+import os
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
@@ -156,8 +157,12 @@ def pcm(ms: int, value: int = 1) -> bytes:
     return bytes([value, 0]) * (16 * ms)
 
 
-async def hear(ctx: Session, data: bytes) -> None:
+async def hear(ctx: Session, data: bytes, session: str | None = None) -> None:
     frame = AudioFrame.create("pcm_frame")
+    if session is not None:
+        frame.set_property_from_json(
+            "metadata", json.dumps({"session_id": session})
+        )
     frame.set_sample_rate(16000)
     frame.set_bytes_per_sample(2)
     frame.set_number_of_channels(1)
@@ -170,12 +175,14 @@ async def hear(ctx: Session, data: bytes) -> None:
     await ctx.send_audio_frame(frame)
 
 
-async def hear_frames(ctx: Session, ms: int, value: int = 1) -> bytes:
+async def hear_frames(
+    ctx: Session, ms: int, value: int = 1, session: str | None = None
+) -> bytes:
     """Send `ms` of audio as 10 ms frames; returns the bytes sent."""
     sent = b""
     for _ in range(ms // 10):
         frame = pcm(10, value)
-        await hear(ctx, frame)
+        await hear(ctx, frame, session)
         sent += frame
     return sent
 
@@ -183,7 +190,10 @@ async def hear_frames(ctx: Session, ms: int, value: int = 1) -> bytes:
 async def send(ctx: Session, name: str, **properties: Any) -> None:
     data = Data.create(name)
     for key, value in properties.items():
-        data.set_property_string(key, value)
+        if isinstance(value, dict):
+            data.set_property_from_json(key, json.dumps(value))
+        else:
+            data.set_property_string(key, value)
     await ctx.send_data(data)
 
 
@@ -201,9 +211,11 @@ async def payload_of(
     return (await receive(ctx, name, timeout=timeout))[1]
 
 
-async def states(ctx: Session, *expected: str) -> None:
+async def states(ctx: Session, *expected: str, timeout: float = 0.5) -> None:
     for state in expected:
-        change = await payload_of(ctx, "connection_status_changed")
+        change = await payload_of(
+            ctx, "connection_status_changed", timeout=timeout
+        )
         assert change["current"] == state, change
 
 
@@ -610,3 +622,219 @@ async def test_audio_after_a_finalize_goes_out_after_its_flush(
         b"".join(p for _, kind, p in events[flush_at:] if kind == "audio")
         == after[: len(pcm(120))]
     )
+
+
+@case(props())
+async def test_a_normal_close_reconnects_without_an_error(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    await reson8.close(1000, "")
+    await states(ctx, "disconnected", "connecting", "connected")
+    assert len(reson8.requests) == 2
+    await ctx.assert_no_data("error", timeout=0.05)
+
+
+@case(props(reconnect_delay_ms=1))
+async def test_retries_go_on_without_a_fatal_error_by_default(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    reson8.rejections = [(429, "Concurrent connection limit")] * 11
+    await reson8.close(1011, "internal_error")
+    codes = [
+        (await payload_of(ctx, "error", timeout=3.0))["code"] for _ in range(12)
+    ]
+    assert codes == [1000] * 12
+    await states(
+        ctx,
+        "disconnected",
+        *["connecting", "disconnected"] * 11,
+        "connecting",
+        "connected",
+        # The last backoff is about 2 s.
+        timeout=3.0,
+    )
+    assert len(reson8.requests) == 13
+
+
+@case(props(reconnect_max_attempts=2))
+async def test_the_retry_count_restarts_after_each_handshake(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    for _ in range(2):
+        reson8.rejections = [(429, "Concurrent connection limit")]
+        await reson8.close(1011, "internal_error")
+        await states(
+            ctx,
+            "disconnected",
+            "connecting",
+            "disconnected",
+            "connecting",
+            "connected",
+        )
+    codes = [(await payload_of(ctx, "error"))["code"] for _ in range(4)]
+    assert codes == [1000] * 4
+    assert len(reson8.requests) == 5
+
+
+@case(props(reconnect_max_attempts=2))
+async def test_a_retry_ceiling_ends_in_one_fatal_error(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    reson8.rejections = [(429, "Concurrent connection limit")] * 3
+    await reson8.close(1011, "internal_error")
+    codes = [(await payload_of(ctx, "error"))["code"] for _ in range(4)]
+    assert codes == [1000, 1000, 1000, -1000]
+    await ctx.assert_no_data("error", timeout=0.1)
+    assert len(reson8.requests) == 3
+
+
+@case(props())
+async def test_finalize_end_carries_the_session_of_its_finalize(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    reson8.confirm_flushes = False
+    await hear_frames(ctx, 50)
+    await send(
+        ctx,
+        "asr_finalize",
+        finalize_id="f1",
+        metadata={"session_id": "s1"},
+    )
+    await reson8.wait_for(lambda: reson8.flushes())
+    # The next turn's audio arrives before the confirmation.
+    await hear_frames(ctx, 50, session="s2")
+    await reson8.wait_for(lambda: len(reson8.audio()) == len(pcm(90)))
+
+    await reson8.send(
+        {"type": "flush_confirmation", "id": reson8.flushes()[0][1]}
+    )
+    end = await payload_of(ctx, "asr_finalize_end")
+    assert (end["finalize_id"], end["metadata"]["session_id"]) == ("f1", "s1")
+
+
+# A config error is fatal, so no confirmation can come: the end is immediate.
+@case(props({"bias_strength": 1.5}, finalize_timeout_ms=5000))
+async def test_finalize_after_an_invalid_config_ends_at_once(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    error = await payload_of(ctx, "error")
+    assert error["code"] == -1000
+    await send(ctx, "asr_finalize", finalize_id="f1")
+    end = await payload_of(ctx, "asr_finalize_end")
+    assert end["finalize_id"] == "f1"
+    assert reson8.requests == []
+
+
+@case(props())
+async def test_connection_status_reports_vendor_metadata_without_secrets(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    for state in ("connecting", "connected"):
+        change = await payload_of(ctx, "connection_status_changed")
+        assert change["current"] == state
+        vendor = change["metadata"]["vendor_metadata"]
+        assert (vendor["model"], vendor["url"]) == ("rumble-2", reson8.url)
+        assert KEY not in json.dumps(change)
+
+
+@case(props())
+async def test_metrics_carry_connect_delay_and_the_session(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    delay = await payload_of(ctx, "metrics")
+    assert delay["metrics"]["connect_delay"] >= 0
+    reson8.replies = [
+        [{"type": "transcript", "text": "Done", "is_final": True}]
+    ]
+    await hear_frames(ctx, 50, session="s1")
+    await send(
+        ctx,
+        "asr_finalize",
+        finalize_id="f1",
+        metadata={"session_id": "s1"},
+    )
+    seen: dict[str, dict[str, Any]] = {}
+    while not {"ttfw", "ttlw"} <= set(seen):
+        metrics = await payload_of(ctx, "metrics")
+        for key in metrics["metrics"]:
+            seen[key] = metrics
+    for key in ("ttfw", "ttlw"):
+        assert seen[key]["metrics"][key] >= 0
+        assert seen[key]["metadata"]["session_id"] == "s1"
+
+
+@case(props({"include_words": True}, reconnect_delay_ms=10))
+async def test_words_are_on_the_user_audio_timeline(
+    ctx: Session,
+    reson8: MockReson8,
+):
+    await connected(ctx)
+    await hear_frames(ctx, 80)
+    await reson8.wait_for(lambda: len(reson8.audio()) == len(pcm(80)))
+    await reson8.close(1011, "internal_error")
+    await states(ctx, "disconnected", "connecting", "connected")
+    await hear_frames(ctx, 40)
+    await reson8.wait_for(lambda: len(reson8.audio(2)) == len(pcm(40)))
+
+    words = [
+        {"text": "hi", "start_ms": 0, "duration_ms": 15},
+        {"text": "there", "start_ms": 20, "duration_ms": 20},
+    ]
+    await reson8.send(
+        {"type": "transcript", "text": "hi", "is_final": False, "words": words},
+        {
+            "type": "transcript",
+            "text": "hi there",
+            "is_final": True,
+            "words": words,
+        },
+    )
+    interim = await payload_of(ctx, "asr_result")
+    final = await payload_of(ctx, "asr_result")
+    # The new session's 0 is the first audio it was sent, 80 ms in.
+    shape = [("hi", 80, 15), ("there", 100, 20)]
+    for result, stable in ((interim, False), (final, True)):
+        assert [
+            (w["word"], w["start_ms"], w["duration_ms"])
+            for w in result["words"]
+        ] == shape
+        assert [w["stable"] for w in result["words"]] == [stable, stable]
+
+
+DUMP_ONLY_DIR = tempfile.mkdtemp(prefix="reson8_dump_only_")
+_dump_sent: list[bytes] = []
+
+
+@case(props(dump=True, dump_path=DUMP_ONLY_DIR, reconnect_delay_ms=60))
+async def _dump_across_an_outage(ctx: Session, reson8: MockReson8):
+    await connected(ctx)
+    sent = await hear_frames(ctx, 80, value=1)
+    await reson8.wait_for(lambda: len(reson8.audio()) == len(sent))
+    await reson8.close(1011, "internal_error")
+    await states(ctx, "disconnected")
+    sent += await hear_frames(ctx, 100, value=2)
+    await states(ctx, "connecting", "connected")
+    sent += await hear_frames(ctx, 50, value=3)
+    await send(ctx, "asr_finalize", finalize_id="f1")
+    await payload_of(ctx, "asr_finalize_end")
+    _dump_sent.append(sent)
+
+
+def test_dump_holds_the_received_audio_once_and_in_order() -> None:
+    _dump_across_an_outage()
+    with open(os.path.join(DUMP_ONLY_DIR, "reson8_asr_in.pcm"), "rb") as dump:
+        assert dump.read() == _dump_sent[0]

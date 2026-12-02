@@ -13,8 +13,8 @@ Streaming speech-to-text for TEN Framework, backed by the
   `flush_confirmation`, or `finalize_timeout_ms`, a disconnect, or stop.
 - Language pinning, language lists and per-utterance auto-detection.
 - Vocabulary biasing with phrases, custom models and patterns.
-- Bounded reconnects with backoff; audio received during an outage is kept and
-  sent first when the connection returns.
+- Reconnects with exponential backoff; audio received during an outage is kept
+  and sent first when the connection returns.
 - Connection state, errors, metrics and feature reports through the standard
   ASR interface.
 
@@ -35,6 +35,8 @@ Streaming speech-to-text for TEN Framework, backed by the
 | `params.include_words`, `params.include_confidence` | vendor default | Word timings and confidence |
 | `params.url`, `params.headers` | Reson8 cloud | A `ws://` or `wss://` URL, for a proxy or a self-hosted deployment. `Authorization` cannot be overridden |
 | `finalize_timeout_ms` | 1000 | How long a finalize waits for its confirmation |
+| `reconnect_delay_ms` | 500 | First reconnect delay; it doubles per attempt, up to 4 s |
+| `reconnect_max_attempts` | 0 | Failed reconnects in a row before a fatal error; 0 retries for ever |
 | `dump`, `dump_path` | off | Write the audio sent to the vendor to `reson8_asr_in.pcm` |
 
 Language codes are reduced to the vendor's short form (`en-US` to `en`,
@@ -54,11 +56,13 @@ scalar params are passed to the vendor unchecked, with a warning naming the key.
   malformed URL) is a fatal error at start, before any connection.
 - An upgrade refused with 400, 401, 402, 403 or 404 is fatal and never retried;
   the vendor's `X-Error-Message` is the reason.
-- 429 and network failures are retried with backoff, up to 10 attempts; the
-  budget refills after 30 s of stable connection.
-- A close after opening (1011, 1006, 4000, an unexpected 1000) is non-fatal and
-  reconnects. Three sessions in a row that close within 1 s of opening are
-  fatal: the vendor accepts some invalid settings and then closes at once.
+- 429 and network failures are non-fatal and retried with backoff, for ever by
+  default or up to `reconnect_max_attempts` in a row; the count restarts after
+  every successful handshake.
+- A close after opening (1011, 1006, 4000) is a non-fatal error and reconnects.
+  A completed normal close (1000 or 1001) reconnects without an error. Three
+  sessions in a row that close within 1 s of opening are fatal: the vendor
+  accepts some invalid settings and then closes at once.
 - API keys, header values and URL queries are removed from every error and log
   message.
 
@@ -71,7 +75,7 @@ scalar params are passed to the vendor unchecked, with a warning naming the key.
 - An outage longer than the 10 MB keep buffer (about 5 minutes) drops the oldest
   audio, and later timestamps shift earlier by that amount.
 - A finalize that arrives while disconnected sends no flush; it ends at its
-  deadline or at the next final.
+  deadline or at the next final. After a fatal error it ends at once.
 - The self-hosted deployment supports neither phrases nor custom models, and
   still needs a non-empty `api_key`.
 - The `turns` endpoint, diarization and browser tokens are not supported.
@@ -84,3 +88,10 @@ task test-extension EXTENSION=agents/ten_packages/extension/reson8_asr_python
 
 The tests run against a local mock of the Reson8 endpoint
 (`tests/mock_server.py`) and never reach the real service.
+
+The ASR guarder runs against the real service with the configs in
+`tests/configs` and needs `RESON8_API_KEY`:
+
+```bash
+task asr-guarder-test EXTENSION=reson8_asr_python
+```
