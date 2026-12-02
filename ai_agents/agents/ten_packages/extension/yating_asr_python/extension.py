@@ -356,7 +356,7 @@ class YatingASRExtension(AsyncASRBaseExtension):
             return
         epoch = self._connection_epoch
         await super()._handle_audio_frame(ten_env, audio_frame)
-        frame_session = self._frame_session_id(audio_frame) or self.session_id
+        frame_session = self._frame_session_id(audio_frame)
         await self._send_pending_vendor_metrics(epoch, frame_session)
 
     @override

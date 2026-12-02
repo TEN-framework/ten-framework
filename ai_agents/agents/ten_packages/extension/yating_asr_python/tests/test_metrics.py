@@ -85,6 +85,11 @@ async def test_vendor_metrics_wait_for_and_follow_each_connection_session():
         assert extension.ten_env.send_data.await_count == 1
         await extension._consume_audio_frame(
             extension.ten_env,
+            audio_frame(bytes(320)),
+        )
+        assert extension.ten_env.send_data.await_count == 1
+        await extension._consume_audio_frame(
+            extension.ten_env,
             audio_frame(bytes(320), session_id="session-2"),
         )
 
