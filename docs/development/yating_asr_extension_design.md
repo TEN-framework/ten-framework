@@ -1190,10 +1190,11 @@ Docker examples、from-scratch platforms 與另一個自動 review。文件更�
 ### 20.5 2026-12-02 local validation cleanup
 
 一次性的 `ai_agents/agents/scripts/yating_asr_wire_spike.py` 與根目錄 `key`
-均由 `.gitignore` 排除，不納入 PR。原本 wire-spike 的七項額度安全檢查沒有
-刪除，而是遷移到 `test_live_service.py`，直接覆蓋正式保留的 opt-in 台語
-live test：WAV header／16 kHz／mono／PCM16、台語關鍵詞正規化、拒絕無法驗證
-的 raw PCM，以及 missing-key error 不揭露 credential path。
+僅以開發者本機 Git exclude 排除，不修改 repository `.gitignore`，也不納入
+PR。原本 wire-spike 的七項額度安全檢查沒有刪除，而是遷移到
+`test_live_service.py`，直接覆蓋正式保留的 opt-in 台語 live test：WAV
+header／16 kHz／mono／PCM16、台語關鍵詞正規化、拒絕無法驗證的 raw PCM，
+以及 missing-key error 不揭露 credential path。
 
 ### 20.6 2026-11-30 ASR design review remediation
 
