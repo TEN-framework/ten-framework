@@ -23,7 +23,6 @@ from ten_runtime import (
 )
 from .audio_buffer_manager import AudioBufferManager
 
-
 STATUS_FIRST_FRAME = 0  # First frame identifier
 STATUS_CONTINUE_FRAME = 1  # Middle frame identifier
 STATUS_LAST_FRAME = 2  # Last frame identifier
@@ -188,6 +187,8 @@ class XfyunWSRecognition:
         params["audio_encode"] = self.config.get("audio_encode", "pcm")
         params["samplerate"] = self.config.get("samplerate", "16000")
         params["lang"] = self.config.get("lang", "autodialect")
+        if self.config.get("recognized_language"):
+            params["recognized_language"] = self.config["recognized_language"]
         params["codec"] = self.config.get("codec", "pcm")
         params["accent"] = self.config.get("accent", "mandarin")
         params["multiFuncData"] = self.config.get("multiFuncData", "false")
@@ -429,7 +430,11 @@ class XfyunWSRecognition:
 
         await self.stop_consumer()
 
-        if self._message_task and not self._message_task.done():
+        if (
+            self._message_task
+            and self._message_task is not asyncio.current_task()
+            and not self._message_task.done()
+        ):
             self._message_task.cancel()
             try:
                 await self._message_task

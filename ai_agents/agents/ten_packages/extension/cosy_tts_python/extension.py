@@ -591,6 +591,19 @@ class CosyTTSExtension(AsyncTTS2BaseExtension):
     def vendor(self) -> str:
         return "cosy"
 
+    def vendor_metadata(self) -> dict[str, str]:
+        if self.config is None:
+            return {}
+
+        metadata = {
+            "name": self.vendor(),
+            "url": self.config.url,
+            "api_key": self.config.api_key,
+            "model": self.config.model,
+            "voice": self.config.voice,
+        }
+        return {key: value for key, value in metadata.items() if value}
+
     def _calculate_audio_duration(self, bytes_length: int) -> int:
         sample_rate = self.synthesize_audio_sample_rate()
         return int(bytes_length / (sample_rate * 2) * 1000)
