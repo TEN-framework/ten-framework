@@ -33,8 +33,9 @@ handshake. Audio must be signed 16-bit little-endian mono PCM at one of Fish
 Audio's supported rates (8, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz). Fish Audio
 accepts binary MessagePack frames, not JSON or base64 audio.
 
-Language is detected by Fish Audio and returned in the result's `language` field;
-there is no language field in the realtime config. `turn_mode` may be `auto`,
+Language is detected by Fish Audio and returned in the result's `language` field.
+This extension does not expose language hints: `transcribe-stream-2` accepts
+`language_hints` in the realtime config, but the extension does not send them. `turn_mode` may be `auto`,
 `vad`, or `manual`. `auto` enables Fish's user-turn, backchannel,
 background-sound, and eager-end detection. `silence_timeout_ms` must be between
 3000 and 60000 in `auto` mode, or between 300 and 60000 in `vad` and `manual`

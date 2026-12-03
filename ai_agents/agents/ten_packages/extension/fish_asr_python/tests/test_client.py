@@ -5,6 +5,7 @@ import ormsgpack
 from websockets.exceptions import ConnectionClosedError
 
 from .. import websocket
+from ..config import FishAudioASRConfig
 from ..websocket import FishAudioASRClient
 
 
@@ -173,5 +174,41 @@ def test_close_callback_preserves_connection_closed_exception_type():
         await client._notify_close(1000, "incomplete", close_exception)
 
         assert closed == [(1000, "incomplete", close_exception)]
+
+    asyncio.run(run())
+
+
+def test_client_sends_the_selected_model_in_the_handshake():
+    async def run():
+        socket = FakeSocket(
+            [
+                ormsgpack.packb(
+                    {"type": "session_started", "session_id": "session-1"}
+                )
+            ]
+        )
+        config = FishAudioASRConfig(
+            api_key="test-key", model="transcribe-stream-2"
+        )
+        config.validate_config({16000})
+
+        async def ignore(*_args):
+            return None
+
+        client = FishAudioASRClient(
+            url=config.url,
+            api_key=config.api_key,
+            model=config.model,
+            config_message=config.build_config_message(),
+            on_message=ignore,
+            on_close=ignore,
+        )
+        connect = AsyncMock(return_value=socket)
+        with patch.object(websocket, "connect", new=connect):
+            await client.connect()
+            await client.close(graceful=False)
+
+        headers = connect.await_args.kwargs["additional_headers"]
+        assert headers["model"] == "transcribe-stream-2"
 
     asyncio.run(run())
