@@ -1,0 +1,21 @@
+{
+  "auto_connect": true,
+  "dump": false,
+  "dump_path": "/tmp/yating_asr_input.pcm",
+  "url": "wss://asr.api.yating.tw/ws/v1/",
+  "params": {
+    "api_key": "${env:YATING_ASR_API_KEY|}",
+    "token_url": "https://asr.api.yating.tw/v1/token",
+    "pipeline": "asr-zh-tw-std",
+    "language": "zh-TW",
+    "s3_cus_model_key": "",
+    "chunk_size_bytes": 2000,
+    "finalize_mode": "empty_frame_then_reconnect",
+    "connect_timeout_ms": 10000,
+    "finalize_timeout_ms": 15000,
+    "reconnect_initial_delay_ms": 500,
+    "reconnect_max_delay_ms": 10000,
+    "max_reconnect_attempts": 0,
+    "audio_buffer_byte_limit": 10485760
+  }
+}
