@@ -1198,11 +1198,13 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
     async def _run_tool(
         self, tool_round: ToolRound, call: ToolCall, generation: int
     ) -> None:
-        output = "" if tool_round.cancelled else await self._execute_tool(call)
         if tool_round.cancelled:
-            # The reply that asked was stopped, maybe while this call ran:
-            # Prism's round ends, and a late result is neither sent nor kept.
+            # The reply that asked was already stopped: never run.
             output = json.dumps({"error": "cancelled"})
+        else:
+            # Interrupted while it runs, it still finishes: Prism keeps the
+            # real result as a late one, mentioned only if the caller asks.
+            output = await self._execute_tool(call)
         if generation != self._generation or self._stopped:
             return
         if len(output.encode()) > TOOL_RESULT_LIMIT_BYTES:

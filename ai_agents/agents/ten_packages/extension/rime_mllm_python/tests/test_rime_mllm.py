@@ -911,8 +911,17 @@ def test_caller_speech_during_a_tool_wait_ends_the_round():
     assert session.captions()[-1] == ("One moment.", True, 1, True)
 
 
-def test_a_tool_cancelled_while_it_runs_keeps_no_late_result(monkeypatch):
+def test_a_tool_the_caller_interrupted_still_gives_prism_its_result(
+    monkeypatch,
+):
     monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    def outputs(server):
+        return [
+            (e["_session"], json.loads(e["item"]["output"]))
+            for e in server.of_type("conversation.item.create")
+            if e["item"]["type"] == "function_call_output"
+        ]
 
     async def talk(session, server):
         release = asyncio.Event()
@@ -926,28 +935,22 @@ def test_a_tool_cancelled_while_it_runs_keeps_no_late_result(monkeypatch):
             {"type": "input_audio_buffer.speech_started", "item_id": "u2"}
         )
         await session.until(lambda: session.of("mllm_server_interrupted"))
+        sent = session.audio_bytes
         release.set()
-        await server.until(lambda: server.of_type("conversation.item.create"))
+        await server.until(lambda: outputs(server))
+        await server.say({"type": "prism.typed_input.ready"})
+        await asyncio.sleep(0.1)
+        assert session.audio_bytes == sent
+        assert server.requests("tool_continuation") == []
         await server.drop()
-        await server.until(
-            lambda: [
-                e
-                for e in server.of_type("conversation.item.create")
-                if e["_session"] == "sess_2"
-                and e["item"]["type"] == "function_call_output"
-            ]
-        )
+        await server.until(lambda: len(outputs(server)) == 2)
 
     session, server = run(talk)
     assert len(session.of("mllm_server_function_call")) == 1
-    outputs = [
-        (e["_session"], json.loads(e["item"]["output"]))
-        for e in server.of_type("conversation.item.create")
-        if e["item"]["type"] == "function_call_output"
-    ]
-    assert outputs == [
-        ("sess_1", {"error": "cancelled"}),
-        ("sess_2", {"error": "cancelled"}),
+    # Sent as a late result, then replayed to the next conversation.
+    assert outputs(server) == [
+        ("sess_1", {"temp": 19}),
+        ("sess_2", {"temp": 19}),
     ]
 
 
