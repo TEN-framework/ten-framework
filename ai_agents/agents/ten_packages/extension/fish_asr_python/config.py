@@ -120,10 +120,11 @@ class FishAudioASRConfig(BaseModel):
             raise ValueError("url must be a ws:// or wss:// URL with a host")
         if self.model not in {
             "transcribe-stream-1",
+            "transcribe-stream-2",
             "transcribe-1-pro-realtime",
         }:
             raise ValueError(
-                "model must be transcribe-stream-1 or "
+                "model must be transcribe-stream-1, transcribe-stream-2, or "
                 "transcribe-1-pro-realtime"
             )
         if self.sample_rate not in supported_sample_rates:

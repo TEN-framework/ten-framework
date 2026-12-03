@@ -1,7 +1,8 @@
 # Fish Audio Realtime ASR Extension
 
 `fish_asr_python` streams mono PCM16 audio to Fish Audio's native realtime
-Speech-to-Text API (`transcribe-stream-1`) over MessagePack WebSocket frames.
+Speech-to-Text API (`transcribe-stream-1` by default, or `transcribe-stream-2`)
+over MessagePack WebSocket frames.
 It supports live drafts, smart turn detection, eager end-of-turn events, and
 final committed transcripts.
 
