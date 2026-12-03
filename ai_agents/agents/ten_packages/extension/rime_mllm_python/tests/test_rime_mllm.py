@@ -886,6 +886,127 @@ def test_parallel_calls_are_continued_once_after_every_result():
     assert len(server.requests("tool_continuation")) == 1
 
 
+GESTURE = {
+    "name": "perform_gesture",
+    "description": "Gesture",
+    "parameters": [],
+    "silent_result": True,
+}
+
+
+async def with_tools(session: Session, server: MockPrism, *tools) -> None:
+    await asked(session, server)
+    for tool in tools:
+        await session.register(tool)
+    await server.until(
+        lambda: len(server.of_type("session.update")) == 1 + len(tools)
+    )
+
+
+def outputs(server: MockPrism) -> dict[str, str]:
+    return {
+        sent["item"]["call_id"]: sent["item"]["output"]
+        for sent in server.of_type("conversation.item.create")
+    }
+
+
+NOTED = f"performed wave; {rime.SILENT_RESULT_NOTE}"
+
+
+@pytest.mark.parametrize(
+    ("text", "calls", "tools", "expected"),
+    [
+        (
+            "Otters hold hands.",
+            [("c1", "perform_gesture")],
+            [GESTURE],
+            {"c1": NOTED},
+        ),
+        ("", [("c1", "perform_gesture")], [GESTURE], {"c1": NOTED}),
+        (
+            "One moment.",
+            [("c1", "perform_gesture"), ("c2", "get_weather")],
+            [GESTURE, TOOL],
+            {"c1": NOTED, "c2": "performed wave"},
+        ),
+        (
+            "One moment.",
+            [("c1", "perform_gesture")],
+            [GESTURE, {**GESTURE, "silent_result": False}],
+            {"c1": "performed wave"},
+        ),
+    ],
+    ids=[
+        "after_spoken_words",
+        "nothing_said_yet",
+        "an_ordinary_tool_in_the_round",
+        "flag_removed",
+    ],
+)
+def test_a_gesture_round_is_continued_and_told_how_to_go_on(
+    text, calls, tools, expected
+):
+    """What the caller asked for after the gesture is said in the continuation."""
+
+    async def talk(session, server):
+        session.run_tool = weather("performed wave")
+        await with_tools(session, server, *tools)
+        await server.say(*answered(text, 0.05 if text else 0, calls=calls))
+        await server.until(lambda: server.requests("tool_continuation"))
+
+    _, server = run(talk)
+    assert len(server.requests("tool_continuation")) == 1
+    assert outputs(server) == expected
+
+
+def test_a_gesture_prism_stopped_waiting_for_is_reported():
+    async def talk(session, server):
+        release = asyncio.Event()
+        session.run_tool = weather("performed wave", release=release)
+        await with_tools(session, server, GESTURE, TOOL)
+        await server.say(
+            *answered(
+                "Otters hold hands.", 0.05, calls=[("c1", "perform_gesture")]
+            )
+        )
+        await server.until(lambda: server.of_type("prism.playback.drained"))
+        await server.say(
+            refused(
+                None,
+                "tool_result_timeout",
+                "tool_roundtrip",
+                owner={"response_id": "r1"},
+            ),
+            {"type": "prism.typed_input.ready"},
+        )
+        release.set()
+        await server.until(lambda: server.requests("proactive"))
+
+    _, server = run(talk)
+    [nudge] = server.requests("proactive")
+    assert nudge["response"]["prism_call_id"] == "c1"
+    assert server.requests("tool_continuation") == []
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("", rime.SILENT_RESULT_NOTE),
+        ('{"error": "avatar not ready"}', '{"error": "avatar not ready"}'),
+    ],
+    ids=["empty_output", "error_output"],
+)
+def test_a_silent_output_keeps_what_the_tool_said(output, expected):
+    async def talk(session, server):
+        session.run_tool = weather(output)
+        await with_tools(session, server, GESTURE)
+        await server.say(*answered("", 0, calls=[("c1", "perform_gesture")]))
+        await server.until(lambda: server.of_type("conversation.item.create"))
+
+    _, server = run(talk)
+    assert outputs(server) == {"c1": expected}
+
+
 def test_caller_speech_during_a_tool_wait_ends_the_round():
     async def talk(session, server):
         release = asyncio.Event()

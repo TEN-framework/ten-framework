@@ -10,6 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
+from pydantic import BaseModel
 from ten_ai_base.const import CMD_IN_FLUSH
 from ten_ai_base.message import (
     ModuleError,
@@ -18,6 +19,7 @@ from ten_ai_base.message import (
 )
 from ten_ai_base.mllm import (
     AsyncMLLMBaseExtension,
+    DATA_MLLM_IN_REGISTER_TOOL,
     DATA_MLLM_IN_SET_MESSAGE_CONTEXT,
 )
 from ten_ai_base.struct import (
@@ -93,6 +95,13 @@ RECOVERY_INSTRUCTION = (
     "Continue answering the caller's last message; they heard only what is "
     "in the history."
 )
+# Added to a silent tool's output. Prism still continues the reply after it,
+# as the caller may have asked for more after the action, so the output says
+# how: go on with the rest, and do not acknowledge the action itself.
+SILENT_RESULT_NOTE = (
+    "done; continue with anything else the user asked, "
+    "and do not mention or confirm this action"
+)
 BUSY_CODES = {"typed_turn_busy", "instructions_busy", "proactive_unavailable"}
 SUPERSEDED_CODES = {
     "typed_turn_superseded",
@@ -103,6 +112,26 @@ SUPERSEDED_CODES = {
 REQUEUED = ("typed", "speak", "proactive")
 
 EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class RegisteredTool(LLMToolMetadata):
+    """A registered tool, read with the flags this extension acts on."""
+
+    # The call is the whole effect, like an avatar gesture: there is
+    # nothing to say about its result. See _output_for.
+    silent_result: bool = False
+
+
+class ToolRegistration(BaseModel):
+    tool: RegisteredTool
+
+
+def _reports_error(output: str) -> bool:
+    try:
+        parsed = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and "error" in parsed
 
 
 class ConnectionLostError(Exception):
@@ -120,6 +149,7 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         super().__init__(name)
         self.config = RimeRealtimeConfig()
         self.available_tools: list[LLMToolMetadata] = []
+        self._silent_tools: set[str] = set()
 
         self._turns = TurnIds()
         self._playback = Playback(self._send_pcm, self._on_played_out)
@@ -1123,6 +1153,10 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         self.available_tools = [
             tool for tool in self.available_tools if tool.name != tools.name
         ] + [tools]
+        if getattr(tools, "silent_result", False):
+            self._silent_tools.add(tools.name)
+        else:
+            self._silent_tools.discard(tools.name)
         self.ten_env.log_info(f"Rime tool registered: {tools.name}")
         await self._session_update()
 
@@ -1240,11 +1274,24 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
                     arguments=call.arguments,
                 )
             )
-            return await asyncio.wait_for(waiter, TOOL_RESULT_TIMEOUT_SECONDS)
+            output = await asyncio.wait_for(waiter, TOOL_RESULT_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             return json.dumps({"error": "the tool did not answer"})
         finally:
             self._tool_outputs.pop(call.call_id, None)
+        return self._output_for(call.name, output)
+
+    def _output_for(self, name: str, output: str) -> str:
+        """The application's output, with how to go on if the tool is silent.
+
+        An output that reports an error is left as it is, so Prism can tell
+        the caller.
+        """
+        if name not in self._silent_tools or _reports_error(output):
+            return output
+        if not output.strip():
+            return SILENT_RESULT_NOTE
+        return f"{output}; {SILENT_RESULT_NOTE}"
 
     async def _on_item_created(self, event: dict[str, Any]) -> None:
         event_id = str(event.get("prism_request_event_id") or "")
@@ -1462,6 +1509,12 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
         if not self._usable or self._stopped:
             return
         try:
+            if data.get_name() == DATA_MLLM_IN_REGISTER_TOOL:
+                # Parsed here, as the base parse drops silent_result.
+                raw, _ = data.get_property_to_json(None)
+                registration = ToolRegistration.model_validate_json(raw)
+                await self.send_client_register_tool(registration.tool)
+                return
             if data.get_name() == DATA_MLLM_IN_SET_MESSAGE_CONTEXT:
                 raw, _ = data.get_property_to_json(None)
                 context = MLLMClientSetMessageContext.model_validate_json(raw)
