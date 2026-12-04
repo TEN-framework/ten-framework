@@ -40,6 +40,10 @@ MULTI_LANGUAGE_EXPECTED_LANGUAGE_ES = "es-ES"
 # universally enabled)
 _EXTENSIONS_USE_SPANISH = {"oracle_asr_python", "smallest_asr_python"}
 
+# Extensions that support neither Chinese nor Spanish; English is checked
+# alone (blaze: Vietnamese, English and other Asian languages only)
+_EXTENSIONS_ENGLISH_ONLY = {"blaze_stt_python"}
+
 
 RESULT_WAIT_TIMEOUT_SECS = 30
 
@@ -329,7 +333,9 @@ def test_multi_language(extension_name: str, config_dir: str) -> None:
 
     # Some extensions (e.g. Oracle ASR) do not support Chinese;
     # use Spanish as the second language instead.
-    if extension_name in _EXTENSIONS_USE_SPANISH:
+    if extension_name in _EXTENSIONS_ENGLISH_ONLY:
+        pass
+    elif extension_name in _EXTENSIONS_USE_SPANISH:
         test_configs.append(
             {
                 "name": "Spanish",
