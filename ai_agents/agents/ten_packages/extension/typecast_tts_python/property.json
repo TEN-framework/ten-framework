@@ -8,6 +8,7 @@
     }
   },
   "chunk_size": 8192,
+  "enable_words": false,
   "dump": false,
   "dump_path": "/tmp/typecast_tts_audio_dump"
 }

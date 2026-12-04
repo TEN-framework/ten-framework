@@ -80,6 +80,19 @@ The ByteDance duplex hook wraps the client's server-response handler, where
 sentence boundaries, provider word fields, and audio chunks are still in
 provider form.
 
+The Typecast hook replaces the Typecast SDK client module's `aiohttp` binding
+and observes only responses from the configured `/v1/text-to-speech/with-timestamps`
+endpoint (`params.url` before `url`), as the SDK reads their JSON. It keeps the
+untouched body: base64 WAV audio and word `start`/`end` seconds relative to each
+text segment. `reference()` decodes the WAV header, maps the 44.1 kHz frames
+onto the extension's fixed 32 kHz PCM16 mono output (the target samples from
+the first source sample to the last one: `(frames - 1) * 32000 // 44100 + 1`),
+offsets each later segment of the request by the exact duration of the samples
+before it, and adds the extension's `" "` marker before every word after the
+first one. Only words captured for the active tester request are used. The
+stream endpoint used without `enable_words` carries no timestamps and is not
+observed.
+
 ## Adding a TTS extension
 
 Choose the coverage level before adding support:

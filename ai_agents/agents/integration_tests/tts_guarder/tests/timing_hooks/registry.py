@@ -25,6 +25,7 @@ HOOK_FACTORIES = {
     ),
     "minimax_tts_websocket": (".minimax", "MiniMaxTimingHook"),
     "cosy_tts_python": (".cosy", "CosyTimingHook"),
+    "typecast_tts_python": (".typecast", "TypecastTimingHook"),
 }
 
 
