@@ -50,7 +50,7 @@ task tts-guarder-test EXTENSION=cartesia_tts -- --enable_subtitle_alignment=True
 `test_subtitle_alignment.py` supports `cartesia_tts`,
 `minimax_tts_websocket_duplex`, `elevenlabs_multiple_context_tts_python`,
 `bytedance_tts`, `bytedance_tts_duplex`, `minimax_tts_websocket`, and
-`soul_tts_python`, and `azure_tts`. It validates two sequential requests against
+`soul_tts_python`, `azure_tts`, and `typecast_tts_python`. It validates two sequential requests against
 the cumulative PCM clock. Vendors with a registered hook also compare TEN word
 timestamps with untouched provider messages. See
 [the timing checks](tests/SUBTITLE_TIMING.md) for the validation rules and their
@@ -61,8 +61,8 @@ for extension setup, the vendor object interface, registry entries, and
 verification steps.
 
 Only `minimax_tts_websocket_duplex`, `minimax_tts_websocket`, `cartesia_tts`,
-`elevenlabs_multiple_context_tts_python`, `bytedance_tts`, and
-`bytedance_tts_duplex` install a vendor timing hook. A hook applies to the
+`elevenlabs_multiple_context_tts_python`, `bytedance_tts`,
+`bytedance_tts_duplex`, and `typecast_tts_python` install a vendor timing hook. A hook applies to the
 alignment test's matching connections and restores the client dependency
 afterward. Unregistered vendors receive no hook, and other Guarder cases retain
 their behavior. `soul_tts_python` and `azure_tts` use the strengthened generic

@@ -14,7 +14,8 @@ a wire-level latency measurement. It requires agreement within 1 ms and the
 strict tester send-to-first-audio outer bound for two sequential requests.
 Empty responses and non-audio events do not finish the interval.
 
-HTTP coverage: OpenAI, Mistral, Hume, Generic HTTP and Gemini HTTP.
+HTTP coverage: OpenAI, Mistral, Hume, Generic HTTP, Gemini HTTP, Breeze and
+Typecast.
 Google and Cosy retain their public SDK observers. Azure requires a prepared
 native mock SDK library; no independent live Azure reference is claimed.
 
@@ -27,3 +28,16 @@ task tts-guarder-test EXTENSION=openai_tts2_python -- \
 
 Replace EXTENSION with the target. Use a prepared local base until the updated
 package is published. Do not commit credentials or installed package copies.
+
+## Typecast
+
+`typecast_tts_python` uses the Typecast Python SDK, which owns its aiohttp
+session and socket, so its hook observes the adapter `get()` boundary like the
+other HTTP adapters. With `enable_words` false the interval is the streaming
+request through the first chunk that carries PCM after the 44-byte WAV header.
+With `enable_words` true it covers the whole non-streaming synthesis of the
+segment, base64 and WAV decoding and the 44.1 kHz to 32 kHz conversion, which
+is the latency the extension really adds in that mode. Neither is a socket
+measurement. Local fixtures drive the real adapter and SDK against a local HTTP
+server in both modes, with a header-only first chunk, a whitespace-only input
+and two sequential requests.

@@ -409,7 +409,7 @@ def test_chunk_size_preserves_sdk_integer_contract(chunk_size):
         TypecastTTSConfig(chunk_size=chunk_size)
 
 
-def test_ttfb_excludes_setup_decode_and_event_delivery(local_extension):
+def test_ttfb_measures_adapter_through_first_audio(local_extension):
     async def run():
         ticks = [0]
         latencies = iter((25, 40))
@@ -463,7 +463,7 @@ def test_ttfb_excludes_setup_decode_and_event_delivery(local_extension):
                     )
                     await h.finished(request_id)
             ttfb = [m for m in h.metrics if "ttfb" in m["metrics"]]
-            assert [m["metrics"]["ttfb"] for m in ttfb] == [25, 40]
+            assert [m["metrics"]["ttfb"] for m in ttfb] == [175, 90]
             assert [m["metadata"]["turn_id"] for m in ttfb] == [1, 2]
 
     asyncio.run(run())

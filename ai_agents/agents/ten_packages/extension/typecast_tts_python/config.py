@@ -41,6 +41,14 @@ class TypecastTTSConfig(AsyncTTS2HttpConfig):
         description="Maximum bytes read from each Typecast streaming chunk",
     )
 
+    enable_words: bool = Field(
+        default=False,
+        description=(
+            "Send word timestamps as tts_text_result. Uses Typecast's "
+            "non-streaming with-timestamps endpoint instead of streaming."
+        ),
+    )
+
     def update_params(self) -> None:
         if "url" in self.params:
             self.url = str(
@@ -80,8 +88,14 @@ class TypecastTTSConfig(AsyncTTS2HttpConfig):
                 raise ValueError("Invalid Typecast output settings")
         try:
             OutputStream.model_validate(output)
-        except ValidationError:
+        except ValidationError as exc:
             # SDK validation errors include the rejected input verbatim.
+            if any(
+                error["loc"] == ("remove_silence_ms",) for error in exc.errors()
+            ):
+                raise ValueError(
+                    "Invalid Typecast output settings: remove_silence_ms"
+                ) from None
             raise ValueError("Invalid Typecast output settings") from None
 
     def to_str(self, sensitive_handling: bool = True) -> str:

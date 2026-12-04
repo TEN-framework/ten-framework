@@ -19,12 +19,17 @@ This exception is limited to the TEN integration. It does not restore general
 SDK support or security maintenance for end-of-life Python 3.10. No shared TEN
 Python runtime or builder changes are required.
 
+The extension imports `audioop`, which Python 3.13 and later no longer include.
+The SDK's support for those Python versions does not by itself establish that
+the TEN extension can run there. The TEN runtime validation below used Python
+3.10; Python 3.13 and later were not validated for this extension.
+
 ## Configuration
 
 Install `requirements.txt` to select the SDK dependency for the Python version.
 Set `params.model` to `ssfm-v21`, `ssfm-v30` (default), or `ssfm-v31`.
-For SSFM 3.1, find compatible voices using `GET /v3/voices?model=ssfm-v31`
-and check the selected voice's supported emotions.
+For SSFM 3.1, select a voice compatible with that model.
+
 
 ```json
 {
@@ -74,13 +79,67 @@ from PCM actually emitted, so shorter returned audio produces a shorter media
 duration. This setting does not guarantee lower time to first byte.
 
 See the [Typecast Python SDK documentation](https://typecast.ai/docs/sdk/python).
+`params.seed` is no longer supported; remove it from existing configurations.
 
-`params.seed` is no longer supported by Typecast streaming. Remove it from
-existing configurations; the extension rejects it rather than silently ignoring it.
+## Word timestamps
+
+Set the top-level property `enable_words` (default `false`, next to `params`)
+to receive word timestamps as `tts_text_result` data:
+
+```json
+{
+  "params": { "...": "..." },
+  "enable_words": true
+}
+```
+
+Typecast's streaming endpoint returns no timestamps, so with `enable_words`
+enabled the extension calls the non-streaming
+`/v1/text-to-speech/with-timestamps` endpoint (`granularity=word`) once per
+text segment instead. Each segment is synthesized in full before any of its
+audio is sent, so the first audio of every sentence waits for the whole
+sentence to be generated, which raises time-to-first-byte compared with
+streaming.
+
+For each segment the extension sends one `tts_text_result` before that
+segment's audio:
+
+- `words[].start_ms` is on the request's audio timeline in milliseconds: 0 is
+  the first audio of the `request_id`, and later segments of the same request
+  are offset by the audio already produced for it.
+- Audio frames carry the same clock in `timestamp`: 0 for the request's first
+  frame, then the duration of the PCM sent before each frame. The endpoint
+  returns 44.1 kHz WAV, which is converted to the 32 kHz output.
+- A `" "` word with `duration_ms` 0 is inserted between words, so the
+  concatenated `text` is space separated.
+- `metadata` carries the request metadata plus `turn_seq_id` and
+  `turn_status` (1 on the result that ends the request, else 0). If the
+  segment's `tts_text_input` metadata has a `turn_seq_id`, its result carries
+  that value, so a caller that numbers text it does not send to TTS keeps its
+  captions in order; otherwise segments are numbered 0, 1, 2, ... per request.
+- `text_result_end` is `true` on the result for the segment with
+  `text_input_end`. A segment with no text gets an empty result, so the
+  sequence has no gap and an empty final segment still closes the transcript.
+
+A flush cancels the timestamps request in flight, so the next request starts
+at once. Typecast API errors are reported by HTTP status only; the response
+body, which can repeat the request text, is neither logged nor sent.
+
+`enable_words` is not sent to Typecast. With it disabled the extension uses the
+streaming endpoint and sends no text results.
 
 ## Validation
 
 ```bash
 tman -y install --standalone
 ./tests/bin/start
+```
+
+From `ai_agents/`, with `TYPECAST_API_KEY` set, the TTS guarder runs against
+the configurations in `tests/configs`. `property_subtitle_alignment.json`
+enables `enable_words` for the subtitle alignment case:
+
+```bash
+task tts-guarder-test EXTENSION=typecast_tts_python -- \
+  --enable_subtitle_alignment=True
 ```

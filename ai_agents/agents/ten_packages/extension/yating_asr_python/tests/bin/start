@@ -1,0 +1,17 @@
+#!/bin/bash
+
+set -e
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+# This suite is intentionally unable to use a real Yating credential, even if
+# the caller previously opted in to the separately guarded live test.
+unset YATING_ASR_API_KEY
+unset YATING_ASR_LIVE_TEST
+unset YATING_ASR_LIVE_KEY_FILE
+unset YATING_ASR_LIVE_AUDIO_FILE
+unset YATING_ASR_LIVE_EXPECTED_KEYWORDS
+export YATING_ASR_TEST_MODE=offline
+export PYTHONPATH=".:.ten/app/ten_packages/system/ten_runtime_python/lib:.ten/app/ten_packages/system/ten_runtime_python/interface:.ten/app/ten_packages/system/ten_ai_base/interface:${PYTHONPATH}"
+
+pytest -q -o asyncio_default_fixture_loop_scope=function tests/ "$@"
