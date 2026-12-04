@@ -31,6 +31,8 @@ class MockPrism:
         self.setup_errors: list[dict | None] = []
         # What conversation.item.truncated says Prism kept.
         self.kept_text: str | None = None
+        # Items refused once, by text (a call by its name), with the code.
+        self.refused_items: dict[str, str] = {}
         # Event types answered by nothing: the test answers them itself.
         self.manual: set[str] = set()
         # How many connections, from the next, upgrade and then say nothing.
@@ -129,6 +131,13 @@ class MockPrism:
                 },
             )
             await ws.send_json({"type": "prism.typed_input.ready"})
+        elif kind == "conversation.item.create" and (
+            code := self.refused_items.pop(
+                str(event["item"].get("text") or event["item"].get("name")),
+                None,
+            )
+        ):
+            await ws.send_json(refused(eid, code))
         elif kind == "conversation.item.create":
             await ws.send_json(
                 {

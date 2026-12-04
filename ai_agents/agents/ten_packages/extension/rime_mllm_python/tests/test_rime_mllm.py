@@ -1379,6 +1379,61 @@ def test_history_prism_never_acknowledges_ends_the_conversation(monkeypatch):
     assert "replay_timeout" in session.errors()
 
 
+def test_history_prism_refuses_is_replayed_without_it_before_any_input(
+    monkeypatch,
+):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    async def talk(session, server):
+        server.refused_items["Hi Ann."] = "invalid_item"
+        await session.context(("user", "I am Ann."), ("assistant", "Hi Ann."))
+        await connected(session, server)
+
+    session, server = run(talk)
+    assert server.connections == 2
+    [typed] = server.requests("user_text")
+    second = [e for e in server.events if e["_session"] == "sess_2"]
+    created = [
+        i
+        for i, e in enumerate(second)
+        if e["type"] == "conversation.item.create"
+    ]
+    assert [second[i]["item"]["text"] for i in created] == ["I am Ann."]
+    assert second.index(typed) > max(created)
+    assert "replay_refused" in session.errors()
+
+
+def test_a_refused_tool_call_is_not_replayed_with_its_result(monkeypatch):
+    monkeypatch.setattr(rime, "RETRY_DELAYS_SECONDS", (0.01,))
+
+    def replayed(server: MockPrism, session_id: str) -> list[str]:
+        return [
+            e["item"]["type"]
+            for e in server.events
+            if e["_session"] == session_id
+            and e["type"] == "conversation.item.create"
+        ]
+
+    async def talk(session, server):
+        session.run_tool = weather()
+        await with_tool(session, server)
+        await server.say(
+            *answered("One moment.", 0.05, calls=[("c1", "get_weather")])
+        )
+        await server.until(lambda: server.of_type("conversation.item.create"))
+        server.refused_items["get_weather"] = "invalid_item"
+        await server.drop()
+        await server.until(lambda: server.connections == 3)
+        await server.until(lambda: replayed(server, "sess_3"))
+        await asyncio.sleep(0.05)
+
+    _, server = run(talk)
+    assert "function_call" in replayed(server, "sess_2")
+    third = replayed(server, "sess_3")
+    assert third
+    assert not {"function_call", "function_call_output"} & set(third)
+
+
 def test_new_context_replaces_the_old_one_now_and_after_a_reconnect(
     monkeypatch,
 ):

@@ -199,6 +199,17 @@ class Ledger:
         for entry in (*self._context.values(), *self._entries.values()):
             entry.prism_id = ""
 
+    def drop(self, key: str) -> None:
+        """Prism refused this item: never replay it, or the rest of its tool
+        call, which would refer to it."""
+        keys = [key]
+        for prefix in ("call:", "out:"):
+            if key.startswith(prefix):
+                call_id = key.removeprefix(prefix)
+                keys = [f"call:{call_id}", f"out:{call_id}"]
+        for each in keys:
+            self._entry(each).item = None
+
     def close_calls(self) -> None:
         """A call with no result is replayed as unknown and never run again."""
         for key in list(self._entries):

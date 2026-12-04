@@ -1112,13 +1112,30 @@ class RimeRealtimeExtension(AsyncMLLMBaseExtension):
             self._deletes.discard(event_id)
             return
         if event_id in self._replay_pending:
-            await self._on_item_created({"prism_request_event_id": event_id})
-        elif request := self._requests.pop(event_id, None):
+            await self._on_replay_refused(event_id, code)
+            return
+        if request := self._requests.pop(event_id, None):
             await self._on_refused(request, code)
             return
-        elif event_id in self._results:
+        if event_id in self._results:
             await self._on_result_refused(event_id)
         await self._on_scoped_error(error, code)
+
+    async def _on_replay_refused(self, event_id: str, code: str) -> None:
+        """Prism refused an item of the history being put back.
+
+        Input taken now would be answered on a conversation with a hole in
+        it, and later items may refer to the refused one. So the item, with
+        the rest of its tool call, leaves the record, and the conversation is
+        replayed again without it. It stays pending meanwhile, so no input is
+        taken; the record shrinks each time, and the retry limit bounds it.
+        """
+        key = self._replay_pending[event_id]
+        self._ledger.drop(key)
+        self.ten_env.log_warn(f"Rime history item {key} refused: {code}")
+        self._timed_out = "replay_refused"
+        if self._connection is not None:
+            await self._connection.close()
 
     async def _on_scoped_error(self, error: dict[str, Any], code: str) -> None:
         owner = error.get("owner") or {}
