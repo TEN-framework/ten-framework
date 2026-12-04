@@ -59,7 +59,9 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
             config=config, ten_env=ten_env, on_words=self._send_words_result
         )
 
-    async def _send_words_result(self, request_id: str, words: list[TTSWord]) -> None:
+    async def _send_words_result(
+        self, request_id: str, words: list[TTSWord]
+    ) -> None:
         if request_id != self._words_request_id:
             self._words_request_id = request_id
             self._words_turn_seq_id = 0
@@ -73,7 +75,9 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
                     if result_words
                     else self._words_last_end_ms
                 )
-                result_words.append(TTSWord(word=" ", start_ms=prev_end, duration_ms=0))
+                result_words.append(
+                    TTSWord(word=" ", start_ms=prev_end, duration_ms=0)
+                )
             result_words.append(word)
 
         if result_words:
@@ -182,15 +186,21 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
                 # Capture the append offset before the first write, inside the
                 # inherited request error handler so a stat failure can finalize.
                 try:
-                    self._dump_start_offset = os.path.getsize(recorder.file_name)
+                    self._dump_start_offset = os.path.getsize(
+                        recorder.file_name
+                    )
                 except FileNotFoundError:
                     self._dump_start_offset = 0
-            await super().send_tts_audio_start(request_id, turn_id, extra_metadata)
+            await super().send_tts_audio_start(
+                request_id, turn_id, extra_metadata
+            )
         finally:
             # Preserve timing even when the pending start send is cancelled.
             self.request_ts = start_ts
 
-    async def send_tts_audio_data(self, audio_data: bytes, timestamp: int = 0) -> None:
+    async def send_tts_audio_data(
+        self, audio_data: bytes, timestamp: int = 0
+    ) -> None:
         if self.config is not None and self.config.enable_words:
             bytes_per_second = (
                 self.synthesize_audio_sample_rate()
@@ -220,7 +230,8 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
         log_message: str | None = None,
     ) -> None:
         if self._finish_task is None or (
-            self._finish_task.done() and self._finish_task.exception() is not None
+            self._finish_task.done()
+            and self._finish_task.exception() is not None
         ):
             self._finish_task = asyncio.create_task(
                 self._finish_audio(request_id, reason, log_message)

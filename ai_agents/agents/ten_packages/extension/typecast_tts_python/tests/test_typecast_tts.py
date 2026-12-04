@@ -136,7 +136,9 @@ def test_config_accepts_silence_bounds_and_omission(output):
         "finish",
     ],
 )
-def test_real_flush_at_emission_boundaries_recovers(late_chunk, dump, phase, tmp_path):
+def test_real_flush_at_emission_boundaries_recovers(
+    late_chunk, dump, phase, tmp_path
+):
     previous = b"\x11\x22" * 50 if dump == "existing" else b""
     previous_recovery = b"\x33\x44" * 75 if dump == "existing" else b""
     if dump == "existing":
@@ -265,7 +267,9 @@ def test_real_flush_at_emission_boundaries_recovers(late_chunk, dump, phase, tmp
             "typecast_tts_python.typecast_tts.AsyncTypecast", return_value=sdk
         ), patch("ten_ai_base.tts2_http.datetime") as clock, patch(
             "ten_ai_base.tts2_http.time",
-            MagicMock(monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()),
+            MagicMock(
+                monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()
+            ),
         ), patch(
             "typecast_tts_python.typecast_tts.monotonic_ns",
             side_effect=lambda: int(
@@ -318,7 +322,9 @@ def test_real_flush_at_emission_boundaries_recovers(late_chunk, dump, phase, tmp
                         100 if phase == "next_byte" or terminal else 0
                     )
                     assert end["request_event_interval_ms"] == (
-                        275 if terminal else 400 if phase == "next_byte" else 125
+                        275
+                        if terminal
+                        else 400 if phase == "next_byte" else 125
                     )
                 prefix.append("tts_flush_end")
                 assert [name for name, _ in events] == prefix
@@ -335,7 +341,9 @@ def test_real_flush_at_emission_boundaries_recovers(late_chunk, dump, phase, tmp
                 if phase in ("start", "start_sent"):
                     # A repeated flush must not emit a second terminal event.
                     await input_data("tts_flush", {"flush_id": "flush-again"})
-                    assert [name for name, _ in events] == prefix + ["tts_flush_end"]
+                    assert [name for name, _ in events] == prefix + [
+                        "tts_flush_end"
+                    ]
                 events.clear()
                 await input_data(
                     "tts_text_input",
@@ -463,7 +471,9 @@ def test_appended_text_finishes_before_buffered_request(tmp_path):
             "typecast_tts_python.typecast_tts.AsyncTypecast", return_value=sdk
         ), patch("ten_ai_base.tts2_http.datetime") as clock, patch(
             "ten_ai_base.tts2_http.time",
-            MagicMock(monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()),
+            MagicMock(
+                monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()
+            ),
         ), patch(
             "typecast_tts_python.typecast_tts.monotonic_ns",
             side_effect=lambda: int(
@@ -500,18 +510,22 @@ def test_appended_text_finishes_before_buffered_request(tmp_path):
                     assert events[start][1]["request_id"] == request_id
                     payload = events[end][1]
                     assert payload["request_id"] == request_id
-                    assert payload["reason"] == TTSAudioEndReason.REQUEST_END.value
-                    assert payload["request_total_audio_duration_ms"] == duration
+                    assert (
+                        payload["reason"] == TTSAudioEndReason.REQUEST_END.value
+                    )
+                    assert (
+                        payload["request_total_audio_duration_ms"] == duration
+                    )
                     assert payload["request_event_interval_ms"] == interval
                 assert [body for name, body in events if name == "pcm"] == list(
                     pcm.values()
                 )
-                assert (tmp_path / "typecast_dump_first.pcm").read_bytes() == pcm[
-                    "part1"
-                ] + pcm["part2"]
-                assert (tmp_path / "typecast_dump_buffered.pcm").read_bytes() == pcm[
-                    "buffered"
-                ]
+                assert (
+                    tmp_path / "typecast_dump_first.pcm"
+                ).read_bytes() == pcm["part1"] + pcm["part2"]
+                assert (
+                    tmp_path / "typecast_dump_buffered.pcm"
+                ).read_bytes() == pcm["buffered"]
                 assert not extension._pending_messages
                 assert extension._processing_request_id is None
                 # Appended text remains one logical request, including TTFB.
@@ -604,7 +618,9 @@ def test_extension_audio_accounting_and_recovery(scenario, tmp_path):
             "typecast_tts_python.typecast_tts.AsyncTypecast", return_value=sdk
         ), patch("ten_ai_base.tts2_http.datetime") as clock, patch(
             "ten_ai_base.tts2_http.time",
-            MagicMock(monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()),
+            MagicMock(
+                monotonic=lambda: now.timestamp(), time=lambda: now.timestamp()
+            ),
         ), patch(
             "typecast_tts_python.typecast_tts.monotonic_ns",
             side_effect=lambda: int(
@@ -617,7 +633,9 @@ def test_extension_audio_accounting_and_recovery(scenario, tmp_path):
                     events.clear()
                     metrics.clear()
                     # Enter the inherited HTTP handler at its queue dispatch boundary.
-                    extension.request_states[request_id] = RequestState.FINALIZING
+                    extension.request_states[request_id] = (
+                        RequestState.FINALIZING
+                    )
                     extension._processing_request_id = request_id
                     await extension.request_tts(
                         TTSTextInput(
@@ -670,7 +688,9 @@ def test_extension_audio_accounting_and_recovery(scenario, tmp_path):
                     )
                     if mode != "empty":
                         assert events[0][1]["request_id"] == request_id
-                    pcm = b"".join(body for name, body in events if name == "pcm")
+                    pcm = b"".join(
+                        body for name, body in events if name == "pcm"
+                    )
                     assert pcm == (
                         b""
                         if mode == "empty"
@@ -678,7 +698,8 @@ def test_extension_audio_accounting_and_recovery(scenario, tmp_path):
                         + (b"\x03\x04" * 1600 if mode == "success" else b"")
                     )
                     assert (
-                        extension.request_states[request_id] == RequestState.COMPLETED
+                        extension.request_states[request_id]
+                        == RequestState.COMPLETED
                     )
                     assert extension._processing_request_id is None
                     assert extension.current_audio_request_id is None
@@ -791,7 +812,9 @@ def test_client_preserves_sdk_headers_and_adds_ten_user_agent():
 
         async def stream(request):
             headers.append(dict(request.headers))
-            return web.Response(body=WAV_HEADER + b"\x01\x02", content_type="audio/wav")
+            return web.Response(
+                body=WAV_HEADER + b"\x01\x02", content_type="audio/wav"
+            )
 
         app = web.Application()
         app.router.add_post("/v1/text-to-speech/stream", stream)
@@ -807,7 +830,9 @@ def test_client_preserves_sdk_headers_and_adds_ten_user_agent():
             client = TypecastTTSClient(config, MagicMock())
             try:
                 for _ in range(2):
-                    events = [event async for event in client.get("hello", "id")]
+                    events = [
+                        event async for event in client.get("hello", "id")
+                    ]
                     assert events == [
                         (b"\x01\x02", TTS2HttpResponseEventType.RESPONSE),
                         (None, TTS2HttpResponseEventType.END),
@@ -985,7 +1010,9 @@ def test_real_http_response_cleanup_and_recovery(mode):
             waiting.set()
             try:
                 await release.wait()
-                await response.write(header + pcm if mode == "first_byte" else pcm)
+                await response.write(
+                    header + pcm if mode == "first_byte" else pcm
+                )
             except ConnectionResetError:
                 pass
             finally:
@@ -1076,7 +1103,10 @@ def test_real_http_response_cleanup_and_recovery(mode):
                             events[2][1]["reason"]
                             == TTSAudioEndReason.INTERRUPTED.value
                         )
-                        assert events[2][1]["request_total_audio_duration_ms"] == 100
+                        assert (
+                            events[2][1]["request_total_audio_duration_ms"]
+                            == 100
+                        )
                 else:
                     await asyncio.wait_for(completed.wait(), 2)
                     assert [name for name, _ in events] == (
@@ -1185,7 +1215,10 @@ def test_dump_stat_failure_finishes_and_recovers(tmp_path):
                 assert events[-1][1]["request_total_audio_duration_ms"] == (
                     0 if request_id == "first" else 100
                 )
-                assert extension.request_states[request_id] == RequestState.COMPLETED
+                assert (
+                    extension.request_states[request_id]
+                    == RequestState.COMPLETED
+                )
                 assert extension._processing_request_id is None
 
     asyncio.run(run())
@@ -1264,7 +1297,9 @@ def test_typecast_tts_extension_success():
         }
 
         tester = TypecastTTSExtensionTester()
-        tester.set_test_mode_single("typecast_tts_python", json.dumps(property_json))
+        tester.set_test_mode_single(
+            "typecast_tts_python", json.dumps(property_json)
+        )
 
         err = tester.run()
 
@@ -1273,7 +1308,9 @@ def test_typecast_tts_extension_success():
         f"{err.error_message() if err else 'None'}"
     )
     assert tester.audio_end_received
-    assert b"".join(tester.received_audio_chunks) == (audio_chunk_1 + audio_chunk_2)
+    assert b"".join(tester.received_audio_chunks) == (
+        audio_chunk_1 + audio_chunk_2
+    )
     mock_cls.assert_called_once_with(
         host="https://api.typecast.ai",
         api_key="test_api_key",
@@ -1317,7 +1354,8 @@ def make_timestamps_response(
         audio_format="wav",
         audio_duration=len(pcm) / 64000,
         words=[
-            {"text": text, "start": start, "end": end} for text, start, end in words
+            {"text": text, "start": start, "end": end}
+            for text, start, end in words
         ],
     )
 
@@ -1401,14 +1439,18 @@ def run_words_tester(tester, mock_client, enable_words=True):
         "typecast_tts_python.typecast_tts.AsyncTypecast",
         return_value=mock_client,
     ):
-        tester.set_test_mode_single("typecast_tts_python", json.dumps(property_json))
+        tester.set_test_mode_single(
+            "typecast_tts_python", json.dumps(property_json)
+        )
         err = tester.run()
     assert err is None, err.error_message() if err else ""
     assert tester.audio_end_received
 
 
 def words_of(result):
-    return [(w["word"], w["start_ms"], w["duration_ms"]) for w in result["words"]]
+    return [
+        (w["word"], w["start_ms"], w["duration_ms"]) for w in result["words"]
+    ]
 
 
 def test_enable_words_sends_text_result_and_audio():
@@ -1429,7 +1471,9 @@ def test_enable_words_sends_text_result_and_audio():
     assert request.text == "hello typecast."
     assert request.output.audio_format == "wav"
     assert (
-        mock_client.text_to_speech_with_timestamps.await_args.kwargs["granularity"]
+        mock_client.text_to_speech_with_timestamps.await_args.kwargs[
+            "granularity"
+        ]
         == "word"
     )
 
@@ -1454,7 +1498,9 @@ def test_enable_words_sends_text_result_and_audio():
 
 def test_enable_words_reads_wav_with_extra_header_chunks():
     pcm = bytes(range(256)) * 4
-    response = make_timestamps_response(pcm, [("hello", 0.0, 0.01)], extra_chunk=True)
+    response = make_timestamps_response(
+        pcm, [("hello", 0.0, 0.01)], extra_chunk=True
+    )
     tester = TypecastWordsTester([("hello", True)])
 
     run_words_tester(tester, make_mock_sdk([response]))
@@ -1469,7 +1515,9 @@ def test_enable_words_converts_44k_audio_to_the_stream_rate():
     one_second_44k = b"\x10\x00" * 44100
     mock_client = make_mock_sdk(
         [
-            make_timestamps_response(one_second_44k, [("hello", 0.0, 0.4)], rate=44100),
+            make_timestamps_response(
+                one_second_44k, [("hello", 0.0, 0.4)], rate=44100
+            ),
             make_timestamps_response(
                 b"\x10\x00" * 3200, [("world.", 0.0, 0.1)], rate=32000
             ),
@@ -1550,7 +1598,9 @@ class TypecastTwoRequestsTester(TypecastWordsTester):
 
     async def _send(self, ten_env, index) -> None:
         request_id, text = self.requests[index]
-        tts_input = TTSTextInput(request_id=request_id, text=text, text_input_end=True)
+        tts_input = TTSTextInput(
+            request_id=request_id, text=text, text_input_end=True
+        )
         data = Data.create("tts_text_input")
         data.set_property_from_json(None, tts_input.model_dump_json())
         await ten_env.send_data(data)
@@ -1702,7 +1752,9 @@ def test_enable_words_vendor_error_does_not_repeat_the_response_body():
             "typecast_tts_python.typecast_tts.AsyncTypecast",
             return_value=mock_client,
         ):
-            return [event async for event in client.get("SPOKEN-WORD", "request-id")]
+            return [
+                event async for event in client.get("SPOKEN-WORD", "request-id")
+            ]
 
     events = asyncio.run(collect())
     assert events == [
@@ -1794,7 +1846,9 @@ class TypecastFlushTester(TypecastWordsTester):
         self.audio_end_request_ids = []
 
     async def _send_text(self, ten_env, request_id, text) -> None:
-        tts_input = TTSTextInput(request_id=request_id, text=text, text_input_end=True)
+        tts_input = TTSTextInput(
+            request_id=request_id, text=text, text_input_end=True
+        )
         data = Data.create("tts_text_input")
         data.set_property_from_json(None, tts_input.model_dump_json())
         await ten_env.send_data(data)
@@ -1832,7 +1886,9 @@ class TypecastFlushTester(TypecastWordsTester):
 def test_enable_words_flush_cancels_the_request_in_flight():
     first_request_started = threading.Event()
     first_request_cancelled = threading.Event()
-    response = make_timestamps_response(b"\x01\x00" * 100, [("next.", 0.0, 0.001)])
+    response = make_timestamps_response(
+        b"\x01\x00" * 100, [("next.", 0.0, 0.001)]
+    )
 
     async def text_to_speech_with_timestamps(request, granularity):
         if request.text == "stalled.":

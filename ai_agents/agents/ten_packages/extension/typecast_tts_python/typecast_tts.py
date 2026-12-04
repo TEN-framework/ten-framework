@@ -8,7 +8,14 @@ import audioop  # pylint: disable=deprecated-module
 import io
 import wave
 from time import monotonic_ns
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Tuple
+from typing import (
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Tuple,
+)
 
 from ten_ai_base.const import LOG_CATEGORY_VENDOR
 from ten_ai_base.struct import TTS2HttpResponseEventType, TTSWord
@@ -181,7 +188,9 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
             payload["text"] = text
 
             if self.config.enable_words:
-                async for event in self._get_with_timestamps(payload, request_id):
+                async for event in self._get_with_timestamps(
+                    payload, request_id
+                ):
                     yield event
                 return
 
@@ -296,7 +305,9 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 )
                 yield None, TTS2HttpResponseEventType.FLUSH
                 return
-            yield pcm[start : start + chunk_size], (TTS2HttpResponseEventType.RESPONSE)
+            yield pcm[start : start + chunk_size], (
+                TTS2HttpResponseEventType.RESPONSE
+            )
 
         if not self._is_cancelled:
             self.ten_env.log_debug(
