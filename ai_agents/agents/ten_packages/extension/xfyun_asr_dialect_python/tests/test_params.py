@@ -40,5 +40,5 @@ def test_extension_versions_are_bumped_together() -> None:
     manifest = json.loads((extension_dir / "manifest.json").read_text())
     pyproject = (extension_dir / "pyproject.toml").read_text()
 
-    assert manifest["version"] == "0.2.7"
-    assert 'version = "0.2.7"' in pyproject
+    version = manifest["version"]
+    assert f'version = "{version}"' in pyproject
