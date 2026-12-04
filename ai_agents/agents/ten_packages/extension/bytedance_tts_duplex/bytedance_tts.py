@@ -298,7 +298,9 @@ class BytedanceV3Synthesizer:
 
     def gen_log_id(self) -> str:
         ts = int(time.time() * 1000)
+        # pylint: disable=no-member
         r = fastrand.pcg32bounded(1 << 24) + (1 << 20)
+        # pylint: enable=no-member
         local_ip = "00000000000000000000000000000000"
         return f"02{ts}{local_ip}{r:08x}"
 
