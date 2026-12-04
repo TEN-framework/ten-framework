@@ -34,6 +34,18 @@ class PrismError(Exception):
         self.correlation_id = correlation_id
 
 
+class RedirectRefusedError(Exception):
+    """The upgrade was answered with a redirect, which is never followed."""
+
+
+async def _refuse_redirect(*_: Any) -> None:
+    # aiohttp follows a redirect answering the upgrade, dropping only
+    # Authorization and only when the origin changes. The endpoint is checked
+    # once, so a redirect would take the request id, and then the caller's
+    # audio, somewhere that check never saw. Prism has no reason to redirect.
+    raise RedirectRefusedError
+
+
 class FrameTooLargeError(Exception):
     """A frame Prism would answer by closing the socket."""
 
@@ -70,7 +82,9 @@ class PrismConnection:
         return None if self._ws is None else self._ws.close_code
 
     async def connect(self) -> None:
-        self._session = aiohttp.ClientSession()
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(_refuse_redirect)
+        self._session = aiohttp.ClientSession(trace_configs=[trace])
         try:
             self._ws = await asyncio.wait_for(
                 self._session.ws_connect(
@@ -88,6 +102,8 @@ class PrismConnection:
             ) from None
         except asyncio.TimeoutError:
             raise PrismError("connect_timeout") from None
+        except RedirectRefusedError:
+            raise PrismError("redirect_refused", fatal=True) from None
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         if self._ws is None:

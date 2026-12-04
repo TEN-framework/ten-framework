@@ -404,6 +404,27 @@ def test_a_problem_that_does_not_pass_ends_the_session(monkeypatch):
     assert session.fatal() == ["unreachable"]
 
 
+def test_a_redirected_upgrade_is_never_followed():
+    """A redirect would take the session past the endpoint check."""
+
+    def elsewhere(server: MockPrism) -> None:
+        # Another origin: the same server under another name.
+        server.redirects.append(
+            server.url.replace("ws://127.0.0.1", "http://localhost")
+        )
+
+    async def talk(session, server):
+        await session.text("user", "Hi.")
+        await session.until(
+            lambda: session.fatal() or server.requests("user_text")
+        )
+
+    session, server = run(talk, setup=elsewhere)
+    assert server.connections == 1
+    assert session.fatal() == ["redirect_refused"]
+    assert server.requests("user_text") == []
+
+
 # ---------- turns ----------
 
 

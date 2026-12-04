@@ -25,6 +25,8 @@ class MockPrism:
         self.headers: list[list[tuple[str, str]]] = []
         # Per connection, in turn: an HTTP status to refuse the upgrade with.
         self.refusals: list[int | None] = []
+        # Per connection, in turn: where to redirect the upgrade to.
+        self.redirects: list[str | None] = []
         # Per connection, in turn: an error answering the first session.update.
         self.setup_errors: list[dict | None] = []
         # What conversation.item.truncated says Prism kept.
@@ -69,6 +71,9 @@ class MockPrism:
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         self.connections += 1
         self.headers.append(list(request.headers.items()))
+        redirect = self.redirects.pop(0) if self.redirects else None
+        if redirect:
+            raise web.HTTPTemporaryRedirect(redirect)
         refusal = self.refusals.pop(0) if self.refusals else None
         if refusal:
             return web.Response(status=refusal, text="refused")

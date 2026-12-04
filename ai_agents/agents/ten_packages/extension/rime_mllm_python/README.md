@@ -38,7 +38,7 @@ Changing a local app graph is an application configuration step; this package do
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `api_key` | `RIME_API_KEY` from `property.json` | Backend Rime API credential. Masked in configuration logs. |
-| `endpoint` | `wss://prism.api.rime.ai/v1/realtime` | Prism WebSocket endpoint. Requires TLS except for localhost tests. |
+| `endpoint` | `wss://prism.api.rime.ai/v1/realtime` | Prism WebSocket endpoint. Requires TLS except for localhost tests. A redirect answering the upgrade is never followed: it ends the session with `redirect_refused`. |
 | `voice` | `aurora` | Prism voice. |
 | `prompt` | empty | Instructions for the conversation. |
 | `params.speed`, `params.truncation` | unset | Passed to Prism when set. |
