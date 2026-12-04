@@ -1,0 +1,12 @@
+[project]
+name = "yating-asr-python"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "aiofiles",
+    "aiohttp>=3.10.0",
+    "pydantic>=2.13.4",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

@@ -13,6 +13,7 @@ from .const import TIMEOUT_CODE
 from collections import OrderedDict
 from ten_ai_base.const import (
     LOG_CATEGORY_VENDOR,
+    LOG_CATEGORY_TRANSCRIPTS,
 )
 from ten_ai_base.timeline import AudioTimeline
 from websockets.exceptions import ConnectionClosed
@@ -21,7 +22,6 @@ from ten_runtime import (
     AsyncTenEnv,
 )
 from .audio_buffer_manager import AudioBufferManager
-
 
 STATUS_FIRST_FRAME = 0  # First frame identifier
 STATUS_CONTINUE_FRAME = 1  # Middle frame identifier
@@ -91,6 +91,7 @@ class XfyunWSRecognition:
         if config is None:
             config = {}
         self.config = {**default_config, **config}
+        self.params = self.config.get("params") or {}
 
         self.host = self.config["host"]
         self.callback = callback
@@ -105,9 +106,9 @@ class XfyunWSRecognition:
             ten_env=self.ten_env, threshold=1280
         )
 
-    def _log_debug(self, message):
+    def _log_debug(self, message, category=None):
         """Unified logging method"""
-        self.ten_env.log_debug(message)
+        self.ten_env.log_debug(message, category=category)
 
     def _get_params_string(self, params):
         """Convert parameters to URL parameter string"""
@@ -186,25 +187,33 @@ class XfyunWSRecognition:
         params["audio_encode"] = self.config.get("audio_encode", "pcm")
         params["samplerate"] = self.config.get("samplerate", "16000")
         params["lang"] = self.config.get("lang", "autodialect")
+        if self.config.get("recognized_language"):
+            params["recognized_language"] = self.config["recognized_language"]
         params["codec"] = self.config.get("codec", "pcm")
         params["accent"] = self.config.get("accent", "mandarin")
         params["multiFuncData"] = self.config.get("multiFuncData", "false")
         params["use_tts"] = self.config.get("use_tts", "false")
         params["nrtMode"] = self.config.get("nrtMode", "true")
 
-        # Optional parameters
-        optional_params = ["multiFuncData", "use_tts", "nrtMode"]
-
-        list_params = []
-        for param in optional_params:
-            if param in self.config:
-                list_params.append((param, str(self.config[param])))
-
-        for param in params:
-            if param in self.config:
-                list_params.append((param, str(params[param])))
-
-        params = OrderedDict(list_params)
+        # Forward vendor-specific parameters supplied through `params`. The
+        # credentials and connection details are used by the client itself and
+        # must not be sent as vendor request parameters.
+        reserved_params = {
+            "app_id",
+            "access_key_id",
+            "access_key_secret",
+            "host",
+        }
+        params.update(
+            {
+                key: value
+                for key, value in self.params.items()
+                if key not in reserved_params and value is not None
+            }
+        )
+        params = OrderedDict(
+            (key, str(value)) for key, value in params.items() if value != ""
+        )
         # Generate URL with signature
         url_params = self._get_access_url(
             params, self.access_key_id, self.app_id, self.access_key_secret
@@ -216,10 +225,13 @@ class XfyunWSRecognition:
         try:
             message_data = json.loads(message)
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            self._log_debug(f"[{timestamp}] message: {message}")
+            self._log_debug(
+                f"[{timestamp}] message: {message}",
+                category=LOG_CATEGORY_TRANSCRIPTS,
+            )
             self.ten_env.log_debug(
                 f"vendor_result: on_recognized: {message}",
-                category=LOG_CATEGORY_VENDOR,
+                category=LOG_CATEGORY_TRANSCRIPTS,
             )
 
             msg_type = message_data.get("msg_type")
@@ -418,7 +430,11 @@ class XfyunWSRecognition:
 
         await self.stop_consumer()
 
-        if self._message_task and not self._message_task.done():
+        if (
+            self._message_task
+            and self._message_task is not asyncio.current_task()
+            and not self._message_task.done()
+        ):
             self._message_task.cancel()
             try:
                 await self._message_task
