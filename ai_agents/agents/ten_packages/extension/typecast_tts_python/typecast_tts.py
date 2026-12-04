@@ -147,9 +147,10 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         if self._timestamps_request is not None:
             self._timestamps_request.cancel()
 
-    def get(
+    def get(  # pylint: disable=invalid-overridden-method
         self, text: str, request_id: str
     ) -> AsyncIterator[Tuple[bytes | None, TTS2HttpResponseEventType]]:
+        """Start timing at the call, before the async iterator is consumed."""
         self.ttfb_ms = None
         started = monotonic_ns()
 
