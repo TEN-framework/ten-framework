@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "typecast_tts_python",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "dependencies": [
     {
       "type": "system",
@@ -66,6 +66,9 @@
                 },
                 "target_lufs": {
                   "type": "float64"
+                },
+                "remove_silence_ms": {
+                  "type": "int64"
                 }
               }
             },

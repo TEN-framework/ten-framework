@@ -7,7 +7,15 @@ import asyncio
 import audioop  # pylint: disable=deprecated-module
 import io
 import wave
-from typing import Any, AsyncIterator, Awaitable, Callable, Tuple
+from time import monotonic_ns
+from typing import (
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Tuple,
+)
 
 from ten_ai_base.const import LOG_CATEGORY_VENDOR
 from ten_ai_base.struct import TTS2HttpResponseEventType, TTSWord
@@ -108,10 +116,12 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         self.config = config
         self.ten_env = ten_env
         self._is_cancelled = False
+        self.ttfb_ms: int | None = None
         # The timestamps request in flight, cancelled by a flush so that the
         # serial TTS queue is released at once rather than when it returns.
         self._timestamps_request: asyncio.Future | None = None
         self._client: AsyncTypecast | None = None
+        self._stream: AsyncGenerator[bytes, None] | None = None
         self._on_words = on_words
         # PCM bytes already produced for the current request. Word times of
         # later segments of the same request are offset by their duration,
@@ -128,6 +138,7 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 api_key=self.config.params["api_key"],
             )
             await self._client.__aenter__()
+            self._client.session.headers["User-Agent"] += " ten-framework"
         return self._client
 
     async def cancel(self):
@@ -136,7 +147,26 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         if self._timestamps_request is not None:
             self._timestamps_request.cancel()
 
-    async def get(
+    def get(  # pylint: disable=invalid-overridden-method
+        self, text: str, request_id: str
+    ) -> AsyncIterator[Tuple[bytes | None, TTS2HttpResponseEventType]]:
+        """Start timing at the call, before the async iterator is consumed."""
+        self.ttfb_ms = None
+        started = monotonic_ns()
+
+        async def measured():
+            async for audio, event in self._get(text, request_id):
+                if (
+                    event == TTS2HttpResponseEventType.RESPONSE
+                    and audio
+                    and self.ttfb_ms is None
+                ):
+                    self.ttfb_ms = (monotonic_ns() - started) // 1_000_000
+                yield audio, event
+
+        return measured()
+
+    async def _get(
         self, text: str, request_id: str
     ) -> AsyncIterator[Tuple[bytes | None, TTS2HttpResponseEventType]]:
         self._is_cancelled = False
@@ -173,9 +203,10 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 f"TypecastTTS: sending request for request_id: {request_id}"
             )
 
-            async for chunk in client.text_to_speech_stream(
+            self._stream = client.text_to_speech_stream(
                 request, chunk_size=self.config.chunk_size
-            ):
+            )
+            async for chunk in self._stream:
                 if self._is_cancelled:
                     self.ten_env.log_debug(
                         f"Cancellation detected, flushing TTS stream for request_id: {request_id}"
@@ -188,6 +219,7 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                     yield pcm, TTS2HttpResponseEventType.RESPONSE
 
             if not self._is_cancelled:
+                converter.finish()
                 self.ten_env.log_debug(
                     f"TypecastTTS: sending END event for request_id: {request_id}"
                 )
@@ -206,6 +238,11 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
                 else TTS2HttpResponseEventType.ERROR
             )
             yield error_message.encode("utf-8"), event
+
+    async def close_stream(self):
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            await stream.aclose()
 
     async def _get_with_timestamps(
         self, payload: dict[str, Any], request_id: str
