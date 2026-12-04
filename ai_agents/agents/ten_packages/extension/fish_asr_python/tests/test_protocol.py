@@ -74,6 +74,14 @@ def test_invalid_protocol_fields_are_rejected_before_connecting():
         ).validate_config({16000})
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["transcribe-stream-1", "transcribe-stream-2", "transcribe-1-pro-realtime"],
+)
+def test_realtime_models_are_accepted(model):
+    FishAudioASRConfig(api_key="secret", model=model).validate_config({16000})
+
+
 def test_config_redacts_keys_only_when_requested():
     config = FishAudioASRConfig(
         api_key="secret", params={"api_key": "nested-secret"}
