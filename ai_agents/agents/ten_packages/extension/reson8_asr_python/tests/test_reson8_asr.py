@@ -17,6 +17,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import quote
 
 from ten_runtime import (
     AsyncExtensionTester,
@@ -559,6 +560,7 @@ test_bad_parameter_reason_reaches_the_error_without_secrets = _fatal_rejection_c
 
 
 PROXY_SECRET = "proxy-subscription-4f1c9e"
+ENCODED_SECRET = "proxy+sub/7d2a"  # written %2B and %2F in the URL
 
 
 def _proxy_rejection_case(message: str, url_query: str = ""):
@@ -566,21 +568,23 @@ def _proxy_rejection_case(message: str, url_query: str = ""):
     async def scenario(ctx: Session, reson8: MockReson8):
         reson8.rejections = [(401, message)]
         await send(ctx, "trigger_connect")
-        error = await payload_of(ctx, "error")
-        assert "Rejected" in error["message"]
-        assert PROXY_SECRET not in json.dumps(error)
+        error = json.dumps(await payload_of(ctx, "error"))
+        assert "Rejected" in error
+        assert "max_tokens=4096; bypass=cache" in error
+        for secret in (PROXY_SECRET, ENCODED_SECRET, quote(ENCODED_SECRET)):
+            assert secret not in error
 
     return scenario
 
 
-test_a_proxy_echoing_its_url_credential_does_not_reach_the_error = (
-    _proxy_rejection_case(
-        f"Rejected: credential {PROXY_SECRET} has expired",
-        url_query=f"subscription={PROXY_SECRET}",
-    )
+test_a_proxy_echoing_its_url_credential_does_not_reach_the_error = _proxy_rejection_case(
+    f"Rejected: max_tokens=4096; bypass=cache; credential {PROXY_SECRET} expired;"
+    f" code {ENCODED_SECRET} or {quote(ENCODED_SECRET)} unknown",
+    url_query=f"subscription={PROXY_SECRET}&code={quote(ENCODED_SECRET)}",
 )
 test_a_bare_credential_pair_does_not_reach_the_error = _proxy_rejection_case(
-    f"Rejected: subscription={PROXY_SECRET} is not valid"
+    f'Rejected: max_tokens=4096; bypass=cache; subscription="{PROXY_SECRET}";'
+    f" auth = Bearer {ENCODED_SECRET}"
 )
 
 

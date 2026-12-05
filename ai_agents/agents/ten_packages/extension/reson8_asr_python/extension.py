@@ -50,9 +50,15 @@ STOP_TIMEOUT_S = 2.0
 _URL_QUERY = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?]*)\?\S*")
 _URL_USER = re.compile(r"://[^\s/@]+@")
 # A credential-like name=value pair outside any URL, as a proxy may echo it.
+# The name must have a credential word as a whole component (so `max_tokens`
+# and `signal` stay readable); the value may be quoted or carry a scheme.
 _CREDENTIAL_PAIR = re.compile(
-    r"(?i)\b([\w.-]*(?:key|token|secret|sig|signature|subscription|auth|"
-    r"pass|password|credential)[\w.-]*)=[^\s&,;\"']+"
+    r"(?i)\b((?:[a-z0-9]+[_.-])*"
+    r"(?:api_?key|apikey|key|token|secret|sig|signature|subscription|auth|"
+    r"authorization|pass|passwd|password|credential|credentials)"
+    r"(?:[_.-][a-z0-9]+)*)(\s*=\s*)"
+    r"(?:(?:bearer|basic|apikey|token)\s+)?"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s&,;\"']+)"
 )
 
 
@@ -198,7 +204,7 @@ class Reson8ASRExtension(AsyncASRBaseExtension):
             if len(secret) >= 4:
                 text = text.replace(secret, "***")
         text = _URL_USER.sub("://***@", _URL_QUERY.sub(r"\1?***", text))
-        return _CREDENTIAL_PAIR.sub(r"\1=***", text)
+        return _CREDENTIAL_PAIR.sub(r"\1\2***", text)
 
     async def _report(self, message: str, *, fatal: bool, code: str) -> None:
         await self.send_asr_error(
