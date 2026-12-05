@@ -43,6 +43,7 @@ SUPPORTED_TTS_EXTENSIONS = {
     "soul_tts_python",
     "azure_tts",
     "cosy_tts_python",
+    "typecast_tts_python",
 }
 REQUEST_IDS = ["subtitle_alignment_first", "subtitle_alignment_second"]
 

@@ -261,3 +261,173 @@ async def test_breeze_http_adapter_hook_tracks_input_and_first_audio(
         assert reference.elapsed_ms("first") == 170
 
     assert BreezeTTSClient.get is fake_get
+
+
+def _typecast_client_class():
+    pytest.importorskip("ten_packages.extension.typecast_tts_python")
+    from ten_packages.extension.typecast_tts_python.typecast_tts import (
+        TypecastTTSClient,
+    )
+
+    return TypecastTTSClient
+
+
+def test_typecast_hook_tracks_two_requests_and_restores(monkeypatch, clock):
+    import asyncio
+
+    from ten_ai_base.struct import TTS2HttpResponseEventType as Event
+
+    client_class = _typecast_client_class()
+
+    async def fake_get(self, text, request_id):
+        if not text.strip():
+            yield None, Event.END
+            return
+        clock[0] += 30_000_000
+        # The streamed WAV header alone yields no PCM.
+        yield b"", Event.RESPONSE
+        clock[0] += 20_000_000
+        yield b"audio", Event.RESPONSE
+        clock[0] += 100_000_000
+        yield b"tail", Event.RESPONSE
+        yield None, Event.END
+
+    async def collect(client, text, request_id):
+        return [event async for event in client.get(text, request_id)]
+
+    monkeypatch.setattr(client_class, "get", fake_get)
+    with install_hook("typecast_tts_python", {}, monkeypatch) as reference:
+        client = client_class.__new__(client_class)
+        reference.begin_request("first")
+        clock[0] = 100_000_000
+        first = asyncio.run(collect(client, "Hello world.", "first"))
+        clock[0] += 5_000_000
+        assert asyncio.run(collect(client, "", "first")) == [(None, Event.END)]
+        # The second request is one final text; it starts its own clock.
+        reference.begin_request("second")
+        clock[0] = 1_000_000_000
+        second = asyncio.run(collect(client, "Hello again.", "second"))
+        assert (
+            first
+            == second
+            == [
+                (b"", Event.RESPONSE),
+                (b"audio", Event.RESPONSE),
+                (b"tail", Event.RESPONSE),
+                (None, Event.END),
+            ]
+        )
+        assert reference.elapsed_ms("first") == 50
+        assert reference.elapsed_ms("second") == 50
+        assert reference.elapsed_ms("missing") is None
+
+    assert client_class.get is fake_get
+
+
+def _wav(frames, rate):
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x01\x00" * frames)
+    return out.getvalue()
+
+
+async def _typecast_local_server(header_delay, audio_delay):
+    """A local Typecast API: streamed WAV and the timestamps endpoint."""
+    import asyncio
+    import base64
+
+    web = pytest.importorskip("aiohttp.web")
+
+    async def stream(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        wav = _wav(1600, 32000)
+        await asyncio.sleep(header_delay)
+        await response.write(wav[:44])
+        await asyncio.sleep(audio_delay)
+        await response.write(wav[44:])
+        await response.write_eof()
+        return response
+
+    async def timestamps(request):
+        await asyncio.sleep(header_delay + audio_delay)
+        return web.json_response(
+            {
+                "audio": base64.b64encode(_wav(4410, 44100)).decode(),
+                "audio_format": "wav",
+                "audio_duration": 0.1,
+                "words": [{"text": "hello", "start": 0.0, "end": 0.1}],
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/v1/text-to-speech/stream", stream)
+    app.router.add_post("/v1/text-to-speech/with-timestamps", timestamps)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    return runner, f"http://127.0.0.1:{port}"
+
+
+@pytest.mark.parametrize("enable_words", [False, True])
+def test_typecast_hook_on_real_client_and_local_http(monkeypatch, enable_words):
+    """The real adapter and SDK over local HTTP; no provider request."""
+    import asyncio
+
+    asyncio.run(_typecast_local_scenario(monkeypatch, enable_words))
+
+
+async def _typecast_local_scenario(monkeypatch, enable_words):
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from ten_ai_base.struct import TTS2HttpResponseEventType as Event
+
+    client_class = _typecast_client_class()
+    from ten_packages.extension.typecast_tts_python.config import (
+        TypecastTTSConfig,
+    )
+
+    original_get = client_class.get
+    runner, url = await _typecast_local_server(0.03, 0.08)
+    try:
+        config = TypecastTTSConfig(
+            params={
+                "api_key": "placeholder",
+                "voice_id": "tc_local",
+                "model": "ssfm-v30",
+                "url": url,
+            },
+            enable_words=enable_words,
+        )
+        config.update_params()
+        client = client_class(config, MagicMock())
+        with install_hook("typecast_tts_python", {}, monkeypatch) as reference:
+            reference.begin_request("first")
+            first = [event async for event in client.get("Hello.", "first")]
+            [event async for event in client.get("   ", "first")]
+            await asyncio.sleep(0.3)
+            reference.begin_request("second")
+            second = [event async for event in client.get("Again.", "second")]
+            await client.clean()
+            for events in (first, second):
+                assert events[-1] == (None, Event.END)
+                assert b"".join(a for a, e in events if a) == b"\x01\x00" * (
+                    3200 if enable_words else 1600
+                )
+            # Neither the header-only chunk nor the response headers end
+            # the interval; the server holds the audio for 110 ms.
+            for request_id in ("first", "second"):
+                elapsed = reference.elapsed_ms(request_id)
+                assert elapsed is not None and 110 <= elapsed < 300
+        assert client_class.get is original_get
+    finally:
+        await runner.cleanup()
