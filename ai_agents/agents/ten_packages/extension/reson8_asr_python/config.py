@@ -7,7 +7,7 @@ with the reason, instead of as a refused upgrade on every reconnect.
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -105,6 +105,12 @@ class Session:
                 - {"phrases", "patterns", "custom_model_id"},
             ),
         }
+
+    def url_secrets(self) -> list[str]:
+        """Values the configured URL itself carries: its password and query."""
+        parts = urlsplit(self.url)
+        values = [value for _, value in parse_qsl(parts.query)]
+        return values + ([parts.password] if parts.password else [])
 
     def safe_url(self) -> str:
         """The URL for logs: path and query keys only (phrases can be names)."""

@@ -128,14 +128,15 @@ def props(params: dict[str, Any] | None = None, **top: Any) -> dict[str, Any]:
     }
 
 
-def case(properties: dict[str, Any]):
+def case(properties: dict[str, Any], url_query: str = ""):
     """Turn an async scenario into a test run against a fresh mock endpoint."""
 
     def decorator(scenario: Scenario):
         def test() -> None:
             with_url = json.loads(json.dumps(properties))
             server = MockReson8(available_port())
-            with_url["params"].setdefault("url", server.url)
+            url = f"{server.url}?{url_query}" if url_query else server.url
+            with_url["params"].setdefault("url", url)
             server.start()
             try:
                 session = Session(scenario, server)
@@ -554,6 +555,32 @@ test_bad_key_is_fatal_and_never_retried = _fatal_rejection_case(
 test_bad_parameter_reason_reaches_the_error_without_secrets = _fatal_rejection_case(
     400,
     f"Unknown vocabulary: {KEY} via https://user:proxy-pass@proxy.example/v1?sig=abc",
+)
+
+
+PROXY_SECRET = "proxy-subscription-4f1c9e"
+
+
+def _proxy_rejection_case(message: str, url_query: str = ""):
+    @case(props(auto_connect=False), url_query=url_query)
+    async def scenario(ctx: Session, reson8: MockReson8):
+        reson8.rejections = [(401, message)]
+        await send(ctx, "trigger_connect")
+        error = await payload_of(ctx, "error")
+        assert "Rejected" in error["message"]
+        assert PROXY_SECRET not in json.dumps(error)
+
+    return scenario
+
+
+test_a_proxy_echoing_its_url_credential_does_not_reach_the_error = (
+    _proxy_rejection_case(
+        f"Rejected: credential {PROXY_SECRET} has expired",
+        url_query=f"subscription={PROXY_SECRET}",
+    )
+)
+test_a_bare_credential_pair_does_not_reach_the_error = _proxy_rejection_case(
+    f"Rejected: subscription={PROXY_SECRET} is not valid"
 )
 
 
