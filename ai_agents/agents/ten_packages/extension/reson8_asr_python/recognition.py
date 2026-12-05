@@ -48,6 +48,19 @@ class _Closed:
         self.clean = clean
 
 
+class _NoRedirectConnect(connect):
+    """`connect` that never follows a redirect.
+
+    The client would follow one to any host, keeping every header but
+    `Authorization`, so a proxy credential such as `X-Subscription`, and then
+    the caller's audio, would go wherever it points. Reson8 has no reason to
+    redirect; the redirect is returned as the connect failure instead.
+    """
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return exc
+
+
 class Reson8Connection:
     def __init__(
         self,
@@ -74,7 +87,7 @@ class Reson8Connection:
 
     async def open(self) -> None:
         try:
-            self._ws = await connect(
+            self._ws = await _NoRedirectConnect(
                 self._session.full_url(),
                 additional_headers=self._session.headers,
                 open_timeout=CONNECT_TIMEOUT_S,

@@ -34,7 +34,11 @@ FAST_CLOSE_S = 1.0
 FAST_CLOSE_LIMIT = 3
 
 # Upgrade statuses that can never succeed on retry.
-FATAL_HTTP_STATUSES = frozenset({400, 401, 402, 403, 404})
+# A redirect is never followed (`recognition.py`), and retrying meets it again.
+REDIRECT_HTTP_STATUSES = frozenset({300, 301, 302, 303, 307, 308})
+FATAL_HTTP_STATUSES = (
+    frozenset({400, 401, 402, 403, 404}) | REDIRECT_HTTP_STATUSES
+)
 
 MAX_PHRASES = 250
 MAX_PHRASE_LENGTH = 255

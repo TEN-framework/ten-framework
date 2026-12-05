@@ -90,6 +90,10 @@ class MockReson8:
         status, message = rejection
         response = connection.respond(HTTPStatus(status), "")
         response.headers["X-Error-Message"] = message
+        if 300 <= status < 400:
+            # Back to this same endpoint, which accepts: a client that follows
+            # the redirect connects.
+            response.headers["Location"] = self.url
         return response
 
     async def _handle(self, websocket: Any) -> None:

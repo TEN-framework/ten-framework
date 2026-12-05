@@ -326,6 +326,21 @@ test_blank_api_key_is_refused = _refused_request_case({"api_key": " "})
 test_malformed_url_is_refused = _refused_request_case(
     {"url": "wss://127.0.0.1:notaport/v1"}
 )
+test_a_plain_ws_url_to_another_host_is_refused = _refused_request_case(
+    {"url": "ws://reson8.example/v1/speech-to-text/realtime"}
+)
+
+
+@case(props(auto_connect=False))
+async def test_a_redirect_is_never_followed(ctx: Session, reson8: MockReson8):
+    """Following it would take the proxy headers and the audio elsewhere."""
+    reson8.rejections = [(302, "moved")]
+    await send(ctx, "trigger_connect")
+    error = await payload_of(ctx, "error")
+    assert error["code"] == -1000
+    assert error["vendor_info"]["code"] == "302"
+    await states(ctx, "connecting", "disconnected")
+    assert len(reson8.requests) == 1
 
 
 # ---------- results ----------

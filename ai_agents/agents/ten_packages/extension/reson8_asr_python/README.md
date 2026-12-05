@@ -33,7 +33,7 @@ Streaming speech-to-text for TEN Framework, backed by the
 | `params.filler_mode` | vendor default | `clean`, `natural` or `verbatim` |
 | `params.number_format` | vendor default | `digits` or `words`, `rumble-2` only |
 | `params.include_words`, `params.include_confidence` | vendor default | Word timings and confidence |
-| `params.url`, `params.headers` | Reson8 cloud | A `ws://` or `wss://` URL, for a proxy or a self-hosted deployment. `Authorization` cannot be overridden |
+| `params.url`, `params.headers` | Reson8 cloud | A `wss://` URL (`ws://` only to localhost), for a proxy or a self-hosted deployment. A redirect is never followed. `Authorization` cannot be overridden |
 | `finalize_timeout_ms` | 1000 | How long a finalize waits for its confirmation |
 | `reconnect_delay_ms` | 500 | First reconnect delay; it doubles per attempt, up to 4 s |
 | `reconnect_max_attempts` | 0 | Failed reconnects in a row before a fatal error; 0 retries for ever |

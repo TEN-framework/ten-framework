@@ -1,6 +1,6 @@
 [project]
 name = "reson8-asr-python"
-version = "0.1.2"
+version = "0.1.3"
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.12.5",

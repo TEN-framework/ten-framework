@@ -206,6 +206,9 @@ class Reson8Config(BaseModel):
         return headers
 
 
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 def _url(value: Any) -> str:
     url = str(value).strip()
     try:
@@ -220,6 +223,10 @@ def _url(value: Any) -> str:
         or not parts.hostname
     ):
         raise ConfigError("url must be a ws:// or wss:// URL with a host")
+    # The API key and the caller's audio travel on this socket: plain ws:// only
+    # to this machine, whatever set the URL.
+    if parts.scheme == "ws" and parts.hostname not in _LOCAL_HOSTS:
+        raise ConfigError("url must use wss:// unless it is local")
     return url
 
 
