@@ -22,6 +22,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import ValidationError
 from ten_ai_base.const import LOG_CATEGORY_KEY_POINT, LOG_CATEGORY_VENDOR
 from ten_ai_base.helper import PCMWriter
 from ten_ai_base.message import (
@@ -52,6 +53,16 @@ FATAL_KINDS = frozenset(
     }
 )
 FATAL_HTTP = frozenset({"400", "401", "402", "403", "404"})
+
+
+def _describe(e: Exception) -> str:
+    """A config error that names the fields at fault but never their values."""
+    if isinstance(e, ValidationError):
+        return "; ".join(
+            f"{'.'.join(map(str, x['loc']))}: {x['msg']}"
+            for x in e.errors(include_input=False, include_url=False)
+        )
+    return str(e)
 
 
 @dataclass
@@ -96,7 +107,7 @@ class BlazeTTSExtension(AsyncTTS2BaseExtension):
             config = BlazeTTSConfig.model_validate_json(config_json or "{}")
             config.update_params()
         except Exception as e:  # pylint: disable=broad-exception-caught
-            message = self._clean(str(e), _raw_key(config_json))
+            message = self._clean(_describe(e), _raw_key(config_json))
             ten_env.log_error(
                 f"invalid Blaze config: {message}",
                 category=LOG_CATEGORY_KEY_POINT,

@@ -117,7 +117,8 @@ class BlazeTTSConfig(BaseModel):
 
     # Host-level endpoint and headers; params.url and params.headers win.
     url: str = ""
-    headers: dict[str, str] = {}
+    # Checked in update_params, whose error names the field but never a value.
+    headers: dict[str, Any] = {}
 
     # Resolved by update_params().
     api_key: str = ""

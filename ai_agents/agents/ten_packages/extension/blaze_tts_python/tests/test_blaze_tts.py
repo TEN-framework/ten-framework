@@ -131,6 +131,20 @@ test_url_with_credentials_is_refused = _refused(
 test_zero_response_timeout_is_refused = _refused({}, response_timeout_ms=0)
 
 
+HEADER_SECRET = "hdr-secret-0123456789abcdef"
+
+
+@case(props(headers={"X-Proxy-Token": [f"Bearer {HEADER_SECRET}"]}))
+async def test_a_malformed_header_is_refused_without_its_value(
+    ctx: Session, blaze: MockBlazeTTS
+):
+    error = await ctx.payload("error")
+    assert error["vendor_info"]["code"] == "invalid_config"
+    assert "headers" in error["message"]
+    assert HEADER_SECRET not in str(error)
+    assert blaze.requests == []
+
+
 # ---------- requests ----------
 
 
