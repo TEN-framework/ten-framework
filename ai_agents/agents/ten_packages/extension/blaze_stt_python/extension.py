@@ -131,8 +131,7 @@ class BlazeSTTExtension(AsyncASRBaseExtension):
             f"config: dump={self.config.dump}, "
             f"finalize_timeout_ms={self.config.finalize_timeout_ms}, "
             f"reconnect_max_attempts={self.config.reconnect_max_attempts}, "
-            f"url={self.session.url}, {self.session.summary()}, "
-            f"params={self.config.safe_params()}",
+            f"url={self.session.url}, {self.session.summary()}",
             category=LOG_CATEGORY_KEY_POINT,
         )
         for warning in self.session.warnings:
@@ -507,9 +506,12 @@ class BlazeSTTExtension(AsyncASRBaseExtension):
 
     async def _commit_due(self, connection: BlazeSTTConnection) -> None:
         """Commit every finalize whose earlier audio has been sent."""
-        for entry in self._pending:
+        # A failed commit completes its entry, which removes it from
+        # _pending: walk a copy so that never breaks the loop.
+        for entry in list(self._pending):
             if (
-                entry.committed
+                entry.done
+                or entry.committed
                 or entry.target is None
                 or entry.target > self._frames_sent
             ):

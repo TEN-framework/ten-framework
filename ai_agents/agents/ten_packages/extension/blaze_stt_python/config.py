@@ -13,7 +13,6 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel
-from ten_ai_base.utils import redact_json
 
 DEFAULT_URL = "wss://api.blaze.vn/v1/audio/transcriptions/realtime"
 DEFAULT_MODEL = "blaze-stt-1.5-realtime"
@@ -266,7 +265,3 @@ class BlazeSTTConfig(BaseModel):
         except ValueError as e:
             warnings.append(f"{e}; Blaze detects the language instead")
             return "auto"
-
-    def safe_params(self) -> dict[str, Any]:
-        """params for the config log, with secrets masked at any depth."""
-        return redact_json(copy.deepcopy(self.params or {}))
