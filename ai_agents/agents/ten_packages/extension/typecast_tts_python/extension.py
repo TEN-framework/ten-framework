@@ -5,6 +5,7 @@
 #
 import asyncio
 import os
+import time
 
 from ten_ai_base.tts2_http import (
     AsyncTTS2HttpClient,
@@ -18,6 +19,11 @@ from ten_runtime import AsyncTenEnv
 
 from .config import TypecastTTSConfig
 from .typecast_tts import TYPECAST_STREAM_SAMPLE_RATE, TypecastTTSClient
+
+
+def _wall_clock_ms() -> int:
+    """Now, in Unix epoch milliseconds."""
+    return int(time.time() * 1000)
 
 
 def _turn_seq_id(t: TTSTextInput) -> int | None:
@@ -48,6 +54,9 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
         self._words_segment_seq_id: int | None = None
         # PCM bytes already sent for the request whose audio is playing.
         self._audio_clock_bytes = 0
+        # (request_id, epoch ms) that request's word and frame times count
+        # from, so they are wall-clock times as other TTS extensions send.
+        self._clock_base: tuple[str, int] | None = None
 
     async def create_config(self, config_json_str: str) -> AsyncTTS2HttpConfig:
         return TypecastTTSConfig.model_validate_json(config_json_str)
@@ -59,6 +68,17 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
             config=config, ten_env=ten_env, on_words=self._send_words_result
         )
 
+    def _request_clock_base_ms(self, request_id: str | None) -> int:
+        """The wall-clock time a request's audio timeline starts at.
+
+        Taken once per request, when its first words or audio arrive; word
+        and frame times are this plus their offset in the request's audio.
+        """
+        key = request_id or ""
+        if self._clock_base is None or self._clock_base[0] != key:
+            self._clock_base = (key, _wall_clock_ms())
+        return self._clock_base[1]
+
     async def _send_words_result(
         self, request_id: str, words: list[TTSWord]
     ) -> None:
@@ -66,6 +86,15 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
             self._words_request_id = request_id
             self._words_turn_seq_id = 0
             self._words_last_end_ms = None
+        base_ms = self._request_clock_base_ms(request_id)
+        words = [
+            TTSWord(
+                word=word.word,
+                start_ms=base_ms + word.start_ms,
+                duration_ms=word.duration_ms,
+            )
+            for word in words
+        ]
 
         result_words: list[TTSWord] = []
         for word in words:
@@ -86,7 +115,7 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
             duration_ms = last.start_ms + last.duration_ms - start_ms
             self._words_last_end_ms = last.start_ms + last.duration_ms
         else:
-            start_ms = self._words_last_end_ms or 0
+            start_ms = self._words_last_end_ms or base_ms
             duration_ms = 0
 
         text_result_end = self._words_segment_end
@@ -207,7 +236,9 @@ class TypecastTTSExtension(AsyncTTS2HttpExtension):
                 * self.synthesize_audio_sample_width()
                 * self.synthesize_audio_channels()
             )
-            timestamp = self._audio_clock_bytes * 1000 // bytes_per_second
+            timestamp = self._request_clock_base_ms(self.current_request_id) + (
+                self._audio_clock_bytes * 1000 // bytes_per_second
+            )
         await super().send_tts_audio_data(audio_data, timestamp)
         self._audio_clock_bytes += len(audio_data)
         self._emitted_audio_bytes += len(audio_data)
