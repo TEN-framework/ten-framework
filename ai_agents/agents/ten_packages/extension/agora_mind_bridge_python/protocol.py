@@ -104,7 +104,7 @@ def turn_text_from_event(
         return None
 
     source = event.get("source")
-    if isinstance(source, dict) and source.get("type") != "top_level":
+    if not (isinstance(source, dict) and source.get("type") == "top_level"):
         return None
 
     result = event.get("result")
