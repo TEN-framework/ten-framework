@@ -13,7 +13,12 @@ DEFAULT_IMAGE_MODELS = (
     "gpt-image-2.6-sunburst",
     "gpt-image-2.6-flare",
 )
-RETIRED_IMAGE_MODELS = {"gpt-image-1", "dall-e-3", "dall-e-2"}
+RETIRED_IMAGE_MODELS = {
+    "gpt-image-1",
+    "gpt-image-1.5",
+    "dall-e-3",
+    "dall-e-2",
+}
 
 
 class OpenAIGPTImageConfig(BaseModel):

@@ -64,7 +64,9 @@ def test_doodler_graph_uses_supported_models():
     assert params["fallback_model"] in CURRENT_IMAGE_MODELS
 
 
-@pytest.mark.parametrize("model", ["gpt-image-1", "dall-e-3", "dall-e-2"])
+@pytest.mark.parametrize(
+    "model", ["gpt-image-1", "gpt-image-1.5", "dall-e-3", "dall-e-2"]
+)
 def test_retired_models_are_rejected(model):
     config = OpenAIGPTImageConfig(params={"api_key": "sk-test", "model": model})
 
@@ -72,32 +74,21 @@ def test_retired_models_are_rejected(model):
         config.validate()
 
 
-def test_retired_fallback_is_disabled_for_supported_primary():
+@pytest.mark.parametrize("fallback_model", ["gpt-image-1.5", "dall-e-3"])
+def test_retired_fallback_is_disabled_for_supported_primary(fallback_model):
     config = OpenAIGPTImageConfig(
         params={
             "api_key": "sk-test",
-            "model": "gpt-image-1.5",
-            "fallback_model": "dall-e-3",
+            "model": "gpt-image-2.6-sunburst",
+            "fallback_model": fallback_model,
         }
     )
 
     config.validate()
     config.update_params()
 
-    assert config.params["model"] == "gpt-image-1.5"
+    assert config.params["model"] == "gpt-image-2.6-sunburst"
     assert "fallback_model" not in config.params
-
-
-@pytest.mark.parametrize("field", ["model", "fallback_model"])
-def test_gpt_image_1_5_remains_valid_until_shutdown(field):
-    params = {
-        "api_key": "sk-test",
-        "model": "gpt-image-2.6-sunburst",
-    }
-    params[field] = "gpt-image-1.5"
-    config = OpenAIGPTImageConfig(params=params)
-
-    config.validate()
 
 
 @pytest.mark.asyncio
