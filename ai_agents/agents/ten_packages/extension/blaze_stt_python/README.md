@@ -62,6 +62,8 @@ report the language it detected.
   So are `authentication_error`, `permission_error` and
   `insufficient_credits_error`, a refused `session.update`, and a 1008 close.
 - Other Blaze `error` events are non-fatal and the session continues.
+- A socket that upgrades but sends no `session.created` within 10 s is closed
+  as a non-fatal error and reconnects.
 - A close that is not a completed closing handshake is a non-fatal error and
   reconnects; a normal close reconnects without an error. Network failures are
   retried with backoff, for ever by default or up to `reconnect_max_attempts` in

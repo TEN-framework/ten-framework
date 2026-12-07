@@ -14,6 +14,7 @@ import asyncio
 import os
 import tempfile
 from typing import Any
+from unittest.mock import patch
 
 from .harness import KEY, Session, case, pcm, props
 from .mock_server import MockBlazeSTT
@@ -589,6 +590,21 @@ async def test_a_dropped_socket_is_a_non_fatal_error_and_reconnects(
     error = await ctx.payload("error", timeout=2.0)
     assert error["code"] == 1000
     await ctx.states("disconnected", "connecting", "connected", timeout=2.0)
+
+
+@case(props(), prepare=lambda s: setattr(s, "on_open", [[]]))
+async def _no_session_created_scenario(ctx: Session, blaze: MockBlazeSTT):
+    # The first socket upgrades but never sends session.created.
+    await ctx.states("connecting")
+    error = await ctx.payload("error", timeout=2.0)
+    assert error["code"] == 1000  # non-fatal
+    await ctx.states("disconnected", "connecting", "connected", timeout=2.0)
+    assert len(blaze.requests) == 2
+
+
+def test_no_session_created_is_a_non_fatal_error_and_reconnects() -> None:
+    with patch("blaze_stt_python.connection.SESSION_CREATED_TIMEOUT_S", 0.3):
+        _no_session_created_scenario()
 
 
 # ---------- dump ----------

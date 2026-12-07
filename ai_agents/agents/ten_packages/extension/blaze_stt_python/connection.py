@@ -28,6 +28,9 @@ from .config import Session
 CONNECT_TIMEOUT_S = 10.0
 CLOSE_TIMEOUT_S = 2.0
 SEND_TIMEOUT_S = 5.0
+# The upgrade can succeed with no session.created after it; without a bound
+# the connection would stay unready, holding audio, with nothing reported.
+SESSION_CREATED_TIMEOUT_S = 10.0
 
 OnMessage = Callable[[dict[str, Any]], Awaitable[None]]
 # (close code, reason, clean) once per connection, after every message.
@@ -58,6 +61,8 @@ class BlazeSTTConnection:
         self._reader: asyncio.Task[None] | None = None
         self._closing = False
         self._failed = ""
+        self._session_created = asyncio.Event()
+        self._watchdog: asyncio.Task[None] | None = None
 
     async def open(self) -> None:
         try:
@@ -83,6 +88,20 @@ class BlazeSTTConnection:
                 )
             )
         self._reader = asyncio.create_task(self._read())
+        self._watchdog = asyncio.create_task(self._expect_session_created())
+
+    async def _expect_session_created(self) -> None:
+        """Fail the connection if Blaze never sends session.created."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                self._session_created.wait(), SESSION_CREATED_TIMEOUT_S
+            )
+            return
+        if not self.is_open():
+            return  # already closing or failed; the reader reports that
+        self._failed = "no session.created from Blaze"
+        with contextlib.suppress(Exception):
+            await self._ws.close()
 
     def is_open(self) -> bool:
         return self._ws is not None and not self._closing and not self._failed
@@ -109,6 +128,8 @@ class BlazeSTTConnection:
     async def close(self) -> None:
         """Close with 1000 and wait for the reader to report it."""
         self._closing = True
+        if self._watchdog is not None and not self._watchdog.done():
+            self._watchdog.cancel()
         if self._ws is not None:
             with contextlib.suppress(Exception):
                 await self._ws.close(code=1000)
@@ -127,6 +148,8 @@ class BlazeSTTConnection:
             async for raw in self._ws:
                 message = _parse(raw)
                 if message is not None:
+                    if message.get("type") == "session.created":
+                        self._session_created.set()
                     await self._on_message(message)
             # Iteration ends quietly only on ConnectionClosedOK.
             clean = not self._failed
