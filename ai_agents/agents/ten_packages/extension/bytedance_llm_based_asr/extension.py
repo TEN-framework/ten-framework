@@ -50,6 +50,7 @@ from .volcengine_asr_client import VolcengineASRClient, ASRResponse, Utterance
 from .log_id_dumper_manager import LogIdDumperManager
 from .const import (
     DUMP_FILE_NAME,
+    FATAL_HTTP_STATUS_CODES,
     is_reconnectable_error,
 )
 
@@ -158,6 +159,8 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
         self.attempts: int = 0
         self.stopped: bool = False
         self.last_fatal_error: int | None = None
+        # Set after an error that reconnecting cannot fix; stops all retries.
+        self._fatal_error: bool = False
         self._reconnecting: bool = False
         self._reconnecting_client: VolcengineASRClient | None = None
         self._pending_reconnect_client: VolcengineASRClient | None = None
@@ -273,6 +276,8 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
     @override
     async def start_connection(self) -> None:
         """Start connection to Volcengine ASR service."""
+        if self._fatal_error:
+            return
         if not self.config:
             error = ModuleError(
                 module=ModuleType.ASR,
@@ -596,7 +601,7 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
           (send_audio no longer starts connections while disconnected)
         """
         client = self.client if client is None else client
-        if self.stopped or client is not self.client:
+        if self.stopped or self._fatal_error or client is not self.client:
             return
         if self._reconnecting:
             if client is not self._reconnecting_client:
@@ -1141,10 +1146,18 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
             category=LOG_CATEGORY_VENDOR,
         )
 
+        fatal = error_code in FATAL_HTTP_STATUS_CODES
+        if fatal:
+            self._fatal_error = True
+
         # Always send error regardless of whether it's reconnectable
         module_error = ModuleError(
             module=ModuleType.ASR,
-            code=ModuleErrorCode.NON_FATAL_ERROR.value,
+            code=(
+                ModuleErrorCode.FATAL_ERROR.value
+                if fatal
+                else ModuleErrorCode.NON_FATAL_ERROR.value
+            ),
             message=error_message,
         )
         vendor_info = None
@@ -1376,6 +1389,8 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
             category=LOG_CATEGORY_KEY_POINT,
         )
 
+        # New config may carry a new credential; give it a fresh attempt.
+        self._fatal_error = False
         await self._replace_connection()
 
         return True, ""

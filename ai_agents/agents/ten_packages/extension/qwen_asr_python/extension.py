@@ -1099,6 +1099,11 @@ class QwenASRExtension(AsyncASRBaseExtension):
             "invaliduri",
             "invalidurl",
             "unsupported",
+            # Billing: the account is in arrears.
+            "arrearage",
+            # Permission: the account has not activated or bought the model.
+            "accessdenied",
+            "accessdenied.unpurchased",
         }
 
     def _schedule_reconnect(self) -> None:

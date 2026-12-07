@@ -26,7 +26,6 @@ BYTEDANCE_ERROR_CODES = {
 # Error codes that require reconnection
 RECONNECTABLE_ERROR_CODES = [
     400,  # other errors - retry may help
-    1002,  # Access denied - token may be expired, retry may help
     1003,  # Rate limit exceeded - retry with backoff
     1004,  # Quota exceeded - may reset, retry later
     1005,  # Server busy - temporary issue, retry
@@ -45,6 +44,7 @@ RECONNECTABLE_ERROR_CODES = [
 # Fatal error codes that should not trigger reconnection
 FATAL_ERROR_CODES = [
     1001,  # Invalid request params - configuration issue, no point retrying
+    1002,  # Access denied - invalid token or no access to the service
 ]
 
 # Default workflow configuration
