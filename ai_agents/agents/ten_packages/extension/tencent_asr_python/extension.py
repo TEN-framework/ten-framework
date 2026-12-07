@@ -54,11 +54,18 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
         self.audio_dumper: Dumper | None = None
         self.reconnect_manager: ReconnectManager | None = None
         self._skip_close_reconnect: bool = False
+        # Set after an error that reconnecting cannot fix; stops all retries.
+        self._fatal_error: bool = False
 
     # 9998: WebSocket transport errors (connect/send/recv). Session is dead.
     # 9999: TencentAsrClient message parse errors. Connection stays open.
     _WEBSOCKET_ERROR_CODE = 9998
     _CLIENT_PARSE_ERROR_CODE = 9999
+
+    # Server errors that a reconnect with the same account cannot fix:
+    # 4002 authentication failed, 4003 service not activated,
+    # 4004 resource package used up, 4005 account in arrears.
+    _FATAL_SERVER_ERROR_CODES = frozenset({4002, 4003, 4004, 4005})
 
     @classmethod
     def _is_reconnectable_asr_error(cls, error_code: int) -> bool:
@@ -162,7 +169,7 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
 
     @override
     async def start_connection(self) -> None:
-        if self.stopped:
+        if self.stopped or self._fatal_error:
             return
         if self.client is None:
             error = ModuleError(
@@ -318,7 +325,12 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
 
     async def _handle_reconnect(self) -> None:
         """Schedule one reconnect attempt; further retries come from vendor callbacks."""
-        if self.stopped or self.client is None or not self.reconnect_manager:
+        if (
+            self.stopped
+            or self._fatal_error
+            or self.client is None
+            or not self.reconnect_manager
+        ):
             return
 
         await self._refresh_connection_params()
@@ -341,6 +353,22 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
             code=str(response.code),
             message=response.message,
         )
+        if response.code in self._FATAL_SERVER_ERROR_CODES:
+            self._fatal_error = True
+            await self.send_asr_error(
+                ModuleError(
+                    module="asr",
+                    code=ModuleErrorCode.FATAL_ERROR.value,
+                    message=response.model_dump_json(),
+                    vendor_info=vendor_info,
+                ),
+            )
+            await self.on_disconnected(
+                code=ModuleErrorCode.FATAL_ERROR.value,
+                message=response.message,
+                vendor_info=vendor_info,
+            )
+            return
         await self.send_asr_error(
             ModuleError(
                 module="asr",
@@ -349,7 +377,7 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
                 vendor_info=vendor_info,
             ),
         )
-        if response.code in (4001, 4002, 4003, 4004, 4005):
+        if response.code == 4001:
             await self.on_disconnected(
                 code=ModuleErrorCode.NON_FATAL_ERROR.value,
                 message=response.message,

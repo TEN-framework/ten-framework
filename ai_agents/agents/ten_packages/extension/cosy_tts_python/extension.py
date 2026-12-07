@@ -46,6 +46,9 @@ _FATAL_VENDOR_ERROR_CODES = {
     "ModelNotFound",
     "Request voice is invalid!",
     "Unauthorized",
+    # Permission: the account has not activated or bought the model.
+    "AccessDenied",
+    "AccessDenied.Unpurchased",
 }
 
 _HTTP_401_PATTERN = re.compile(r"\b401\b")

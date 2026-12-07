@@ -58,6 +58,9 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
         self.last_fatal_error: int | None = (
             None  # Track fatal errors to prevent unnecessary reconnection
         )
+        # Set after an error that reconnecting cannot fix. Unlike
+        # last_fatal_error, stop_connection() does not clear it.
+        self._fatal_error: bool = False
         self._reconnecting: bool = (
             False  # Reconnection lock to prevent concurrent reconnections
         )
@@ -136,6 +139,9 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
             # Unable to log since no ten_env is available
             return
 
+        if self._fatal_error:
+            return
+
         # Check if already reconnecting to prevent concurrent reconnections
         if self._reconnecting:
             env.log_info(
@@ -185,6 +191,8 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
 
     @override
     async def start_connection(self) -> None:
+        if self._fatal_error:
+            return
         if not self.config:
             config_json, _ = await self.ten_env.get_property_to_json("")
             self.config = BytedanceASRConfig.model_validate_json(config_json)
@@ -257,9 +265,14 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
                 f"vendor_error: code: {error_code}, reason: {error_msg}",
                 category=LOG_CATEGORY_VENDOR,
             )
+            fatal = error_code in FATAL_ERROR_CODES
             error_message = ModuleError(
                 module=ModuleType.ASR,
-                code=int(ModuleErrorCode.NON_FATAL_ERROR),
+                code=int(
+                    ModuleErrorCode.FATAL_ERROR
+                    if fatal
+                    else ModuleErrorCode.NON_FATAL_ERROR
+                ),
                 message=error_msg,
             )
 
@@ -278,8 +291,9 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
             await self.send_asr_error(error_message, vendor_info)
 
             # Check if this is a fatal error that shouldn't trigger reconnection
-            if error_code in FATAL_ERROR_CODES:
+            if fatal:
                 self.last_fatal_error = error_code
+                self._fatal_error = True
 
                 self.ten_env.log_info(
                     f"=== Received fatal error code {error_code}, closing connection to prevent further errors ==="
@@ -406,7 +420,7 @@ class BytedanceASRExtension(AsyncASRBaseExtension):
         self, frame: AudioFrame, session_id: str | None
     ) -> bool:
         # Check if connection is closed due to fatal error
-        if self.last_fatal_error:
+        if self.last_fatal_error or self._fatal_error:
             return False
 
         self.session_id = session_id

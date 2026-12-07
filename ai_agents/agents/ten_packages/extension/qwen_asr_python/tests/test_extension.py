@@ -1034,6 +1034,19 @@ def test_protocol_auth_failure_latches_fatal_recovery():
     assert extension._reconnect_task is None
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Arrearage",
+        "AccessDenied",
+        "AccessDenied.Unpurchased",
+    ],
+)
+def test_billing_and_permission_errors_are_fatal(code):
+    extension = configured_extension()
+    assert extension._is_fatal_exception(QwenProtocolError("denied", code))
+
+
 @pytest.mark.parametrize("code", ["timeout", "not_connected", "task_not_ready"])
 def test_transient_protocol_errors_are_not_fatal(code):
     extension = configured_extension()

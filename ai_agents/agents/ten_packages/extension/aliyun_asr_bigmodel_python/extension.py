@@ -6,6 +6,8 @@ from typing import Any
 from typing_extensions import override
 from .const import (
     DUMP_FILE_NAME,
+    FATAL_HTTP_STATUS_CODES,
+    FATAL_VENDOR_ERROR_CODES,
     MODULE_NAME_ASR,
 )
 from ten_ai_base.asr import (
@@ -118,6 +120,9 @@ class AliyunASRBigmodelExtension(AsyncASRBaseExtension):
 
         # Callback instance
         self.recognition_callback: AliyunRecognitionCallback | None = None
+
+        # Set after an error that reconnecting cannot fix; stops all retries.
+        self._fatal_error: bool = False
 
     @override
     async def on_deinit(self, ten_env: AsyncTenEnv) -> None:
@@ -278,11 +283,21 @@ class AliyunASRBigmodelExtension(AsyncASRBaseExtension):
     async def on_asr_error(self, result: RecognitionResult) -> None:
         """Handle error callback"""
         self.ten_env.log_error(f"Aliyun ASR error: {result.message}")
+        fatal = (
+            getattr(result, "code", None) in FATAL_VENDOR_ERROR_CODES
+            or getattr(result, "status_code", None) in FATAL_HTTP_STATUS_CODES
+        )
+        if fatal:
+            self._fatal_error = True
         # Send error information
         await self.send_asr_error(
             ModuleError(
                 module=MODULE_NAME_ASR,
-                code=ModuleErrorCode.NON_FATAL_ERROR.value,
+                code=(
+                    ModuleErrorCode.FATAL_ERROR.value
+                    if fatal
+                    else ModuleErrorCode.NON_FATAL_ERROR.value
+                ),
                 message=result.message,
             ),
             ModuleErrorVendorInfo(
@@ -369,7 +384,7 @@ class AliyunASRBigmodelExtension(AsyncASRBaseExtension):
 
         self.connected = False
 
-        if not self.stopped:
+        if not self.stopped and not self._fatal_error:
             self.ten_env.log_warn(
                 "Aliyun ASR connection closed unexpectedly. Reconnecting..."
             )
@@ -459,6 +474,8 @@ class AliyunASRBigmodelExtension(AsyncASRBaseExtension):
 
     async def _handle_reconnect(self):
         """Handle reconnection"""
+        if self._fatal_error:
+            return
         if not self.reconnect_manager:
             self.ten_env.log_error("ReconnectManager not initialized")
             return

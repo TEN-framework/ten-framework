@@ -27,6 +27,15 @@ STATUS_CONTINUE_FRAME = 1  # Middle frame identifier
 STATUS_LAST_FRAME = 2  # Last frame identifier
 
 
+def _handshake_status(exc: Exception) -> int | None:
+    """HTTP status of a rejected WebSocket handshake, if that is the cause."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
 class XfyunWSRecognitionCallback:
     """WebSocket Speech Recognition Callback Interface"""
 
@@ -299,7 +308,7 @@ class XfyunWSRecognition:
             error_msg = f"Failed to start recognition: {e}"
             self._log_debug(error_msg)
             if self.callback:
-                await self.callback.on_error(error_msg)
+                await self.callback.on_error(error_msg, _handshake_status(e))
             return False
 
     async def send_audio_frame(self, audio_data):

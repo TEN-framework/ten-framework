@@ -340,3 +340,65 @@ def test_parse_error_does_not_reconnect(patch_tencent_asr_client):
         assert start_calls["count"] == 1
     finally:
         MockClient.start_hook = None
+
+
+class FatalServerErrorTester(ConnectionStatusExtensionTester):
+    def __init__(self):
+        super().__init__(timeout_seconds=5.0)
+        self.errors: list[dict] = []
+
+    async def _verify_no_reconnect(self, ten_env_tester: AsyncTenEnvTester):
+        # Longer than the first reconnect backoff (0.5s).
+        await asyncio.sleep(1.5)
+        if self.test_timeout_task:
+            self.test_timeout_task.cancel()
+        ten_env_tester.stop_test()
+
+    @override
+    async def on_data(
+        self, ten_env_tester: AsyncTenEnvTester, data: Data
+    ) -> None:
+        payload = json.loads(data.get_property_to_json()[0])
+        if data.get_name() == "connection_status_changed":
+            self.status_events.append(payload)
+            return
+        if data.get_name() != "error":
+            return
+        self.errors.append(payload)
+        if len(self.errors) == 1:
+            asyncio.create_task(self._verify_no_reconnect(ten_env_tester))
+
+
+def test_arrears_is_fatal_without_reconnect(patch_tencent_asr_client):
+    """4005 means the account is in arrears; reconnecting cannot fix it."""
+    start_calls = {"count": 0}
+
+    async def fail_with_arrears(client: MockClient) -> None:
+        start_calls["count"] += 1
+        await client.listener.on_asr_fail(
+            ResponseData(
+                code=4005,
+                message="account in arrears",
+                voice_id="test-voice",
+            )
+        )
+        client._is_connected = False
+        await client.listener.on_asr_close(1000, "")
+        client._is_running = False
+
+    MockClient.start_hook = fail_with_arrears
+    try:
+        tester = FatalServerErrorTester()
+        tester.set_test_mode_single(
+            "tencent_asr_python", json.dumps(_property_json())
+        )
+        err = tester.run()
+        assert (
+            err is None
+        ), f"test_arrears_is_fatal_without_reconnect err: {err}"
+        assert len(tester.errors) == 1
+        assert tester.errors[0]["code"] == -1000
+        assert tester.errors[0]["vendor_info"]["code"] == "4005"
+        assert start_calls["count"] == 1
+    finally:
+        MockClient.start_hook = None
