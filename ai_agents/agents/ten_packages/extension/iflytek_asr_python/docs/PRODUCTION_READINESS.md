@@ -1,6 +1,6 @@
 # iFLYTEK ASR Production Readiness
 
-This checklist applies to `iflytek_asr_python` version `0.2.1`. It complements
+This checklist applies to `iflytek_asr_python` version `0.2.2`. It complements
 the automated tests; deployment-specific networking, credentials, privacy,
 capacity, and monitoring remain operator responsibilities.
 
@@ -16,22 +16,22 @@ capacity, and monitoring remain operator responsibilities.
 
 - [x] Offline tests cover Basic behavior and Advanced error, reconnect,
   finalize, dump, metrics, connection-status, concurrency, and protocol cases.
-- [x] Runnable TEN ASR Guarder default tests pass against a real iFLYTEK
+- [ ] Runnable TEN ASR Guarder default tests pass against a real iFLYTEK
   service; upstream capability-gated skips are reported separately.
-- [x] The Guarder long-duration test runs separately and passes beyond five
+- [ ] The Guarder long-duration test runs separately and passes beyond five
   minutes without a maximum-duration error.
 - [x] Black formatting, Python compilation, TMan metadata validation, static
   analysis, dependency audit, and package-content checks are release gates.
 - [x] Before opening or updating a PR, validate its title with
   `echo "${PR_TITLE}" | npx --yes commitlint --default-config`.
-- [x] Every runnable Guarder case runs across the default and dedicated
+- [ ] Every runnable Guarder case runs across the default and dedicated
   long-duration invocations; skips and deselections are reported and never
   counted as passes.
 
 ## Deployment Gate
 
-- [ ] Inject `IFLYTEK_ASR_URL`, `IFLYTEK_APP_ID`, and
-  `IFLYTEK_BIZ_ID` from a managed secret or configuration service.
+- [ ] Configure `IFLYTEK_ASR_URL` and supply `IFLYTEK_APP_ID` or
+  `IFLYTEK_BIZ_ID` when the service requires them.
 - [ ] Use `wss://` outside trusted development networks and validate the
   service certificate and DNS route from the workload environment.
 - [ ] Confirm the input is mono 16-bit PCM and its sample rate matches

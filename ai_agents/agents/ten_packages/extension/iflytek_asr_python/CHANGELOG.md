@@ -2,6 +2,13 @@
 
 All notable changes to the iFLYTEK ASR Python Extension are documented here.
 
+## 0.2.2 - 2026-12-07
+
+- Join a trailing full stop or question mark to its final sentence when the
+  service sends it in a separate frame. The default wait is 400 ms. Set
+  `params.punctuation_wait_ms` to 0 for immediate per-frame results.
+- Omit the `bizId` request header when the deployment supplies no business ID.
+
 ## 0.2.1 - 2026-09-02
 
 - Align the packaged extension with the reviewed conversational agent

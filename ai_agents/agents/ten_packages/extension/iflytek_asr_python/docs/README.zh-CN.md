@@ -22,10 +22,11 @@
 必填配置：
 
 - `url`：实时转写 WebSocket 地址，格式为 `ws(s)://host:port/tuling/ast/v3`
-- `biz_id`：讯飞业务 ID，可通过环境变量 `IFLYTEK_BIZ_ID` 注入
 
 常用可选配置：
 
+- `biz_id`：服务端要求业务 ID 时设置，可通过 `IFLYTEK_BIZ_ID` 注入
+- `punctuation_wait_ms`：句末等待标点的毫秒数，默认 400，范围 0–2000，设为 0 时逐帧输出
 - `app_id`：应用系统 ID
 - `sample_rate`：输入 PCM 采样率，默认 `16000`
 - `language`：识别语种，默认 `zh-CN`；多语种使用 `|` 分隔，例如 `zh-CN|en-US`
@@ -70,6 +71,7 @@
     "reconnect_delay": 0.5,
     "reconnect_max_delay": 8.0,
     "reconnect_max_attempts": 5,
+    "punctuation_wait_ms": 400,
     "buffer_max_bytes": 10485760
   },
   "dump": false,

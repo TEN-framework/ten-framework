@@ -32,6 +32,14 @@ def config() -> IFlytekAsrConfig:
     )
 
 
+@pytest.mark.parametrize("status", [STATUS_FIRST, STATUS_CONTINUE, STATUS_LAST])
+def test_request_omits_unset_ids(status: int) -> None:
+    config = IFlytekAsrConfig.model_validate({"params": {}})
+    request = build_audio_request(config, "trace", status, b"\x00\x00")
+    assert "appId" not in request["header"]
+    assert "bizId" not in request["header"]
+
+
 def test_first_request_contains_audio_and_session_options(
     config: IFlytekAsrConfig,
 ) -> None:

@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "iflytek_asr_python",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "display_name": {
     "locales": {
       "en-US": {
@@ -139,6 +139,9 @@
               "type": "float64"
             },
             "reconnect_max_attempts": {
+              "type": "int64"
+            },
+            "punctuation_wait_ms": {
               "type": "int64"
             },
             "buffer_max_bytes": {

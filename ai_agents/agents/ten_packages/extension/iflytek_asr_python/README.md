@@ -94,7 +94,7 @@ python -m pip install \
 tman run test -- -q
 ```
 
-当前离线基线为 `88 passed`。这些测试不访问真实讯飞服务，也不需要业务凭据。
+离线测试不访问真实讯飞服务，也不需要业务凭据。
 
 ## 配置
 
@@ -117,7 +117,7 @@ export IFLYTEK_BIZ_ID="business-id"
 | --- | --- | --- | --- |
 | `url` | 是 | `ws://127.0.0.1:9990/tuling/ast/v3` | 讯飞 WebSocket 地址，只接受 `ws://` 或 `wss://` |
 | `app_id` | 否 | 空 | 应用系统 ID；通过 `IFLYTEK_APP_ID` 注入 |
-| `biz_id` | 是 | 空 | 讯飞业务 ID；空值会导致初始化失败 |
+| `biz_id` | 否 | 空 | 服务端要求业务 ID 时填写，空值会省略请求头中的 `bizId` |
 | `trace_id_prefix` | 否 | `ten` | 每次连接的随机跟踪 ID 前缀，不能为空 |
 | `sample_rate` | 否 | `16000` | 输入 PCM 采样率，必须大于 `0` |
 | `language` | 否 | `zh-CN` | 识别语种；多语种使用 `|` 分隔，例如 `zh-CN|en-US` |
@@ -131,6 +131,7 @@ export IFLYTEK_BIZ_ID="business-id"
 | `reconnect_delay` | 否 | `0.5` | 指数退避初始延迟秒数，不能小于 `0` |
 | `reconnect_max_delay` | 否 | `8.0` | 单次重连最大延迟，必须不小于 `reconnect_delay` |
 | `reconnect_max_attempts` | 否 | `5` | 意外断连后的最大重试次数，至少为 `1` |
+| `punctuation_wait_ms` | 否 | `400` | 句末等待标点的毫秒数，范围 0–2000，设为 0 时逐帧输出 |
 | `buffer_max_bytes` | 否 | `10485760` | 断连时保留的最近音频字节上限，必须大于 `0` |
 | `dump` | 否 | `false` | 是否把成功发送的 PCM 音频写入本地文件 |
 | `dump_path` | 否 | 系统临时目录 | Dump 目录或以 `.pcm` 结尾的文件路径 |
@@ -162,6 +163,7 @@ export IFLYTEK_BIZ_ID="business-id"
     "reconnect_delay": 0.5,
     "reconnect_max_delay": 8.0,
     "reconnect_max_attempts": 5,
+    "punctuation_wait_ms": 400,
     "buffer_max_bytes": 10485760
   },
   "dump": false,
@@ -388,7 +390,7 @@ tar -tzf /tmp/iflytek_asr_python.tpkg
 真实联调需要：
 
 - 可访问的讯飞 WebSocket 地址。
-- 有效 `biz_id`，以及服务端要求时提供的 `app_id`、资源 ID 或声纹数据。
+- 按服务端要求提供 `biz_id`、`app_id`、资源 ID 或声纹数据。
 - 符合采样率、声道数和位宽要求的实时 PCM 音频源。
 - 包含本 Extension 的 TEN Agent 图或测试应用。
 
@@ -408,7 +410,7 @@ tar -tzf /tmp/iflytek_asr_python.tpkg
 
 | 现象 | 检查项 |
 | --- | --- |
-| 初始化立即 FATAL | 确认 `biz_id` 非空、URL 使用 `ws://` 或 `wss://`、重连最大延迟不小于初始延迟 |
+| 初始化立即 FATAL | 确认 URL 使用 `ws://` 或 `wss://`、重连最大延迟不小于初始延迟 |
 | `ModuleNotFoundError: ten_runtime` | 执行 `tman install --standalone`，并使用 `tests/bin/start` 提供的 `PYTHONPATH` |
 | WebSocket 连接超时 | 检查 DNS、端口、防火墙、TLS 证书和 `connect_timeout` |
 | 已连接但无转写结果 | 核对 PCM 是否为单声道 16-bit、采样率是否匹配、是否持续发送有效音频 |

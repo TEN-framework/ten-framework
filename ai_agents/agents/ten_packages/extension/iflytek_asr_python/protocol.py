@@ -5,7 +5,7 @@
 #
 import base64
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from typing import Any
 
@@ -40,6 +40,7 @@ class IFlytekWord:
     start_ms: int
     duration_ms: int
     stable: bool
+    wp: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class IFlytekTranscript:
     language: str
     words: list[IFlytekWord] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    last_result: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,64 @@ class IFlytekResponse:
     sid: str = ""
     trace_id: str = ""
     status: int = STATUS_CONTINUE
+
+
+def can_wait_for_punctuation(response: IFlytekResponse) -> bool:
+    body = response.transcript
+    if (
+        body is None
+        or not response.sid
+        or response.terminal
+        or body.last_result
+    ):
+        return False
+    text = body.text.rstrip()
+    return (
+        body.final
+        and body.metadata["message_type"].casefold() == "sentence"
+        and type(body.metadata.get("sequence_number")) is int
+        and type(body.metadata.get("segment_id")) is int
+        and any(c.isalnum() for c in text)
+        and text[-1] not in "。？！.!?…"
+        and all(word.wp != "g" for word in body.words)
+    )
+
+
+def merge_sentence_ending(
+    pending: IFlytekResponse,
+    response: IFlytekResponse,
+) -> IFlytekResponse | None:
+    body, tail = pending.transcript, response.transcript
+    if body is None or tail is None or pending.sid != response.sid:
+        return None
+    if not (response.terminal or tail.last_result):
+        return None
+    meta = tail.metadata
+    if (
+        meta["message_type"].casefold() != "sentence"
+        or type(meta.get("segment_id")) is not int
+        or type(meta.get("sequence_number")) is not int
+        or meta["segment_id"] != body.metadata["segment_id"]
+        or meta["sequence_number"] != body.metadata["sequence_number"] + 1
+        or meta.get("speaker_events")
+        or body.language != tail.language
+    ):
+        return None
+    # 仅接受现场验证过的句末字符；缺少词类时再要求零时长终帧。
+    if tail.text.strip() not in ("。", "？", "?"):
+        return None
+    kinds = {word.wp for word in tail.words if word.word.strip()}
+    if kinds != {"p"} and not (
+        kinds == {None} and response.terminal and tail.duration_ms == 0
+    ):
+        return None
+    combined = replace(
+        body,
+        text=body.text + tail.text,
+        words=body.words + tail.words,
+        last_result=tail.last_result,
+    )
+    return replace(response, transcript=combined)
 
 
 def build_audio_request(
@@ -79,11 +139,12 @@ def build_audio_request(
 
     header: dict[str, Any] = {
         "traceId": trace_id,
-        "bizId": config.biz_id,
         "status": status,
     }
     if config.app_id:
         header["appId"] = config.app_id
+    if config.biz_id:
+        header["bizId"] = config.biz_id
 
     engine: dict[str, str] = {}
     payload: dict[str, Any] = {
@@ -202,6 +263,7 @@ def parse_response(
         language=language,
         words=words,
         metadata=metadata,
+        last_result=result.get("ls"),
     )
     return IFlytekResponse(
         terminal=terminal,
@@ -256,6 +318,7 @@ def _parse_words(
                     start_ms=max(0, start_frame * 10),
                     duration_ms=max(0, (end_frame - start_frame) * 10),
                     stable=final,
+                    wp=str(candidate["wp"]) if "wp" in candidate else None,
                 )
             )
             speaker_id = candidate.get("rl", 0)

@@ -46,6 +46,7 @@ PARAM_FIELDS = frozenset(
         "reconnect_max_delay",
         "reconnect_max_attempts",
         "buffer_max_bytes",
+        "punctuation_wait_ms",
     }
 )
 
@@ -56,7 +57,7 @@ class IFlytekAsrConfig(BaseModel):
         description="iFLYTEK realtime transcription WebSocket endpoint",
     )
     app_id: str = Field(default="", description="Application system ID")
-    biz_id: str = Field(min_length=1, description="Required business ID")
+    biz_id: str = Field(default="", description="业务标识，可省略")
     trace_id_prefix: str = Field(default="ten", min_length=1)
     sample_rate: int = Field(default=16000, gt=0)
     language: str = Field(default="zh-CN", min_length=1)
@@ -73,6 +74,7 @@ class IFlytekAsrConfig(BaseModel):
     reconnect_max_delay: float = Field(default=8.0, ge=0)
     reconnect_max_attempts: int = Field(default=5, ge=1)
     buffer_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    punctuation_wait_ms: int = Field(default=400, ge=0, le=2000)
     params: dict[str, Any] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="ignore")
