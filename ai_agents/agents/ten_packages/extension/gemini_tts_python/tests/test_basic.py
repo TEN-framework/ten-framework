@@ -317,6 +317,40 @@ def test_cancel_during_request_and_recovery():
     ]
 
 
+def test_external_cancellation_during_request_propagates():
+    started = asyncio.Event()
+    blocker = asyncio.Event()
+
+    class FakeTenEnv:
+        def log_debug(self, *_args, **_kwargs):
+            pass
+
+    class FakeInteractions:
+        async def create(self, **_kwargs):
+            started.set()
+            await blocker.wait()
+
+    client = GeminiTTSClient(
+        GeminiTTSConfig(params={"api_key": "test_key"}),
+        FakeTenEnv(),
+    )
+    client.client = SimpleNamespace(
+        aio=SimpleNamespace(interactions=FakeInteractions())
+    )
+
+    async def scenario():
+        consumer = asyncio.create_task(_collect_events(client))
+        await asyncio.wait_for(started.wait(), 1)
+        consumer.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+
+        assert consumer.cancelled()
+
+    asyncio.run(scenario())
+
+
 def test_cancel_during_stream_discards_late_audio():
     class FakeTenEnv:
         def log_debug(self, *_args, **_kwargs):

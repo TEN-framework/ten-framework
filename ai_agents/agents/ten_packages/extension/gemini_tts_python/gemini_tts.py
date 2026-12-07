@@ -98,7 +98,9 @@ class GeminiTTSClient(AsyncTTS2HttpClient):
             except asyncio.CancelledError:
                 await self._close_completed_request()
                 self.ten_env.log_debug("Request cancelled while waiting")
-                return
+                if self._is_cancelled:
+                    return
+                raise
             except Exception:
                 if self._request_task is request_task:
                     self._request_task = None
