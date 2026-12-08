@@ -36,11 +36,17 @@ timeline or cumulative send metrics. Each successfully started task records its
 origin in the cumulative provider-audio timeline; sentence and word timestamps
 are mapped through that origin. The same accounting is retained across reconnects.
 
-Set `params.language` to the fallback language for ASR results, for example
-`en-US`. Initialization merges known config fields from `params` using
-`config.update(config.params)` before applying defaults and validating config.
-`params.language` takes precedence over the top-level `language` property; the
-top-level property remains supported when the nested value is absent.
-Explicit `params.language_hints` take precedence over
-hints derived from this language. Vendor-reported result languages take
+By default the extension auto-detects language: `property.json` sets
+`params.language_hints` to `[]` and leaves `language` unset so Qwen performs
+automatic language identification and TEN omits a configured result fallback
+unless the vendor reports a language.
+
+Set `params.language` or the top-level `language` property to pin a fallback
+language for ASR results, for example `en-US` or `zh-CN`. Initialization merges
+known config fields from `params` using `config.update(config.params)` before
+applying defaults and validating config. `params.language` takes precedence over
+the top-level `language` property; the top-level property remains supported when
+the nested value is absent. Explicit `params.language_hints` take precedence over
+hints derived from this language; an explicit empty `language_hints` array keeps
+auto-detect even when `language` is set. Vendor-reported result languages take
 precedence over the configured fallback.

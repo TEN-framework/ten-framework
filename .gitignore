@@ -125,6 +125,9 @@ ai_agents/crash_context_v1
 ai_agents/.deps/
 ai_agents/.DS_Store
 ai_agents/.env
+ai_agents/.env.live.asr.local
+**/tests/live.env.local
+**/tests/live_auto_detect.log
 ai_agents/.gn
 ai_agents/.gnfiles
 ai_agents/include/

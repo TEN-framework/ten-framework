@@ -10,7 +10,7 @@ from qwen_asr_python.config import (
 )
 
 
-def make_config(language: str = "zh-CN", **params):
+def make_config(language: str = "", **params):
     config = QwenASRConfig(
         language=language,
         params={"api_key": "secret", **params},
@@ -35,7 +35,7 @@ def test_recommended_request_uses_qwen_report_settings():
     assert request["payload"]["parameters"]["sample_rate"] == 16000
     assert request["payload"]["parameters"]["vad_model"] == "near_meeting_16k"
     assert request["payload"]["parameters"]["max_sentence_silence"] == 240
-    assert request["payload"]["parameters"]["language_hints"] == ["zh"]
+    assert request["payload"]["parameters"]["language_hints"] == []
     assert request["payload"]["input"] == {}
 
 
@@ -90,9 +90,10 @@ def test_sensitive_config_is_redacted():
     assert "secret" not in json.dumps(redacted)
 
 
-def test_default_normalized_language_is_zh_cn():
+def test_default_is_auto_detect():
     config = make_config()
-    assert config.normalized_language == "zh-CN"
+    assert config.normalized_language == ""
+    assert config.params["language_hints"] == []
 
 
 @pytest.mark.parametrize(
@@ -121,11 +122,29 @@ def test_en_us_maps_to_language_hint_en():
     assert config.params["language_hints"] == ["en"]
 
 
+def test_en_gb_maps_to_language_hint_en():
+    config = make_config(language="en-GB")
+    assert config.params["language_hints"] == ["en"]
+    assert config.normalized_language == "en-GB"
+
+
+def test_fil_ph_maps_to_language_hint_tl():
+    config = make_config(language="fil-PH")
+    assert config.params["language_hints"] == ["tl"]
+
+
 def test_params_language_hints_override_property_language():
     config = make_config(language="zh-CN", language_hints=["en"])
     assert config.params["language_hints"] == ["en"]
     request = config.build_run_task("task-1")
     assert request["payload"]["parameters"]["language_hints"] == ["en"]
+
+
+def test_empty_language_hints_disable_language_fallback():
+    config = make_config(language="zh-CN", language_hints=[])
+    request = config.build_run_task("task-1")
+    assert request["payload"]["parameters"]["language_hints"] == []
+    assert config.normalized_language == ""
 
 
 @pytest.mark.parametrize(
@@ -143,6 +162,17 @@ def test_vendor_language_maps_to_asr_result_language(
         QwenASRConfig.asr_result_language_from_vendor(payload, output, sentence)
         == expected
     )
+
+
+def test_default_property_json_auto_detect():
+    fixture = Path(__file__).parent.parent / "property.json"
+    config = QwenASRConfig.model_validate_json(fixture.read_text())
+    config.update(config.params)
+    config.apply_defaults()
+    config.validate_config()
+    request = config.build_run_task("task-1")
+    assert config.normalized_language == ""
+    assert request["payload"]["parameters"]["language_hints"] == []
 
 
 def test_property_json_uses_top_level_language():
@@ -191,7 +221,7 @@ def test_params_language_sets_result_fallback_and_default_hints(
     params = {"api_key": "secret", "language": language}
     if hints is not None:
         params["language_hints"] = hints
-    config = QwenASRConfig(language="zh-CN", params=params)
+    config = QwenASRConfig(params=params)
     config.update(config.params)
     config.apply_defaults()
     config.validate_config()

@@ -2,50 +2,92 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 from ten_ai_base.utils import encrypt, redact_url
 
 
 DEFAULT_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
 MODEL_NAME = "qwen-audio-3.1-asr-flash-streaming"
-# Qwen language_hints (ISO 639-1) -> TEN asr_result.language (BCP-47).
+# TEN asr_result.language (BCP-47) -> Qwen language_hints.
 # See https://help.aliyun.com/zh/model-studio/asr-model
-LANGUAGE_HINT_TO_ASR_RESULT_LANGUAGE: dict[str, str] = {
-    "zh": "zh-CN",
-    "en": "en-US",
-    "ja": "ja-JP",
-    "ko": "ko-KR",
-    "vi": "vi-VN",
-    "th": "th-TH",
-    "id": "id-ID",
-    "ms": "ms-MY",
-    "tl": "tl-PH",
-    "hi": "hi-IN",
+ASR_RESULT_LANGUAGE_TO_HINT: dict[str, str] = {
+    "ar-AE": "ar",
+    "ar-EG": "ar",
+    "ar-JO": "ar",
+    "ar-SA": "ar",
+    "bg-BG": "bg",
+    "cs-CZ": "cs",
+    "da-DK": "da",
+    "de-DE": "de",
+    "el-GR": "el",
+    "en-AU": "en",
+    "en-CA": "en",
+    "en-GB": "en",
+    "en-GH": "en",
+    "en-HK": "en",
+    "en-IE": "en",
+    "en-IN": "en",
+    "en-KE": "en",
+    "en-NG": "en",
+    "en-NZ": "en",
+    "en-PH": "en",
+    "en-SG": "en",
+    "en-TZ": "en",
+    "en-US": "en",
+    "en-ZA": "en",
+    "es-ES": "es",
+    "es-MX": "es",
+    "fi-FI": "fi",
+    "fil-PH": "tl",
+    "fr-CA": "fr",
+    "fr-FR": "fr",
+    "hi-IN": "hi",
+    "hr-HR": "hr",
+    "hu-HU": "hu",
+    "id-ID": "id",
+    "it-IT": "it",
+    "ja-JP": "ja",
+    "ko-KR": "ko",
+    "ms-MY": "ms",
+    "nb-NO": "no",
+    "nl-NL": "nl",
+    "no-NO": "no",
+    "pl-PL": "pl",
+    "pt-BR": "pt",
+    "pt-PT": "pt",
+    "ro-RO": "ro",
+    "ru-RU": "ru",
+    "sk-SK": "sk",
+    "sv-SE": "sv",
+    "th-TH": "th",
+    "tl-PH": "tl",
+    "vi-VN": "vi",
+    "zh-CN": "zh",
+    "zh-HK": "zh",
+    "zh-TW": "zh",
+}
+
+_CANONICAL_BCP47_BY_HINT: dict[str, str] = {
     "ar": "ar-SA",
+    "en": "en-US",
+    "zh": "zh-CN",
     "fr": "fr-FR",
-    "de": "de-DE",
     "es": "es-ES",
     "pt": "pt-PT",
-    "ru": "ru-RU",
-    "it": "it-IT",
-    "nl": "nl-NL",
-    "sv": "sv-SE",
-    "da": "da-DK",
-    "fi": "fi-FI",
     "no": "nb-NO",
-    "el": "el-GR",
-    "pl": "pl-PL",
-    "cs": "cs-CZ",
-    "hu": "hu-HU",
-    "ro": "ro-RO",
-    "bg": "bg-BG",
-    "hr": "hr-HR",
-    "sk": "sk-SK",
+    "tl": "tl-PH",
 }
+
+
+def _build_language_hint_to_asr_result_language() -> dict[str, str]:
+    mapping = dict(_CANONICAL_BCP47_BY_HINT)
+    for bcp47, hint in ASR_RESULT_LANGUAGE_TO_HINT.items():
+        mapping.setdefault(hint, bcp47)
+    return mapping
+
+
+LANGUAGE_HINT_TO_ASR_RESULT_LANGUAGE = _build_language_hint_to_asr_result_language()
 SUPPORTED_LANGUAGES = set(LANGUAGE_HINT_TO_ASR_RESULT_LANGUAGE)
-ASR_RESULT_LANGUAGE_TO_HINT: dict[str, str] = {
-    bcp47: hint for hint, bcp47 in LANGUAGE_HINT_TO_ASR_RESULT_LANGUAGE.items()
-}
 
 
 class QwenASRConfig(BaseModel):
@@ -53,8 +95,9 @@ class QwenASRConfig(BaseModel):
     dump_path: str = "/tmp"
     finalize_timeout_ms: int = 5000
     connect_timeout_s: int = 10
-    language: str = "zh-CN"
+    language: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
+    _explicit_language_hints: bool = PrivateAttr(default=False)
 
     def update(self, params: dict[str, Any]) -> None:
         for key in self.model_dump():
@@ -76,6 +119,7 @@ class QwenASRConfig(BaseModel):
         }
         for key, value in defaults.items():
             normalized.setdefault(key, value)
+        self._explicit_language_hints = "language_hints" in normalized
         self.params = normalized
         self._sync_language_hints_from_language()
 
@@ -195,6 +239,10 @@ class QwenASRConfig(BaseModel):
         raw = str(self.language or "").strip()
         if not raw:
             return None
+        if "-" in raw:
+            hint = ASR_RESULT_LANGUAGE_TO_HINT.get(raw)
+            if hint is not None:
+                return hint
         bcp47 = self._map_language_code_to_bcp47(raw)
         hint = ASR_RESULT_LANGUAGE_TO_HINT.get(bcp47)
         if hint is not None:
@@ -205,8 +253,7 @@ class QwenASRConfig(BaseModel):
 
     def _sync_language_hints_from_language(self) -> None:
         """Fill language_hints from the effective language when params has none."""
-        explicit = self.params.get("language_hints")
-        if isinstance(explicit, list) and len(explicit) > 0:
+        if "language_hints" in self.params:
             return
         hint = self._language_hint_from_configured_language()
         self.params["language_hints"] = [hint] if hint else []
@@ -214,7 +261,15 @@ class QwenASRConfig(BaseModel):
     @property
     def normalized_language(self) -> str:
         """Configured result fallback language, normalized to BCP-47."""
-        return self._map_language_code_to_bcp47(str(self.language or "zh-CN"))
+        if (
+            self._explicit_language_hints
+            and self.params.get("language_hints") == []
+        ):
+            return ""
+        configured = str(self.language or "").strip()
+        if not configured:
+            return ""
+        return self._map_language_code_to_bcp47(configured)
 
     @staticmethod
     def asr_result_language_from_vendor(
@@ -254,6 +309,9 @@ class QwenASRConfig(BaseModel):
             "speech_noise_threshold",
         ):
             value = params.get(key)
+            if key == "language_hints" and key in params:
+                recognition_parameters[key] = value
+                continue
             if value not in (None, "", [], {}):
                 recognition_parameters[key] = value
         payload: dict[str, Any] = {

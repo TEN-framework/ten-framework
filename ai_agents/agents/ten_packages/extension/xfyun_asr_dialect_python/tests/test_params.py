@@ -42,3 +42,15 @@ def test_extension_versions_are_bumped_together() -> None:
 
     version = manifest["version"]
     assert f'version = "{version}"' in pyproject
+
+
+def test_empty_recognized_language_selects_auto_mode() -> None:
+    from ten_packages.extension.xfyun_asr_dialect_python.config import (
+        XfyunDialectASRConfig,
+    )
+
+    config = XfyunDialectASRConfig(
+        lang="autominor_pgs",
+        recognized_language="",
+    )
+    assert config.auto_detect is True

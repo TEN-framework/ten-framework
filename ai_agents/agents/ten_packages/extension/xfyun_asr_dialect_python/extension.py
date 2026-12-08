@@ -354,7 +354,9 @@ class XfyunDialectASRExtension(
                     final=is_final,
                     start_ms=actual_start_ms,
                     duration_ms=duration_ms,
-                    language=self.config.language,
+                    language=self.config.result_language_for_message(
+                        message_data
+                    ),
                 )
             else:
                 self.ten_env.log_error(

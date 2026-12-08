@@ -553,7 +553,7 @@ class QwenASRExtension(AsyncASRBaseExtension):
             else None
         )
         result_language = vendor_language or (
-            self.config.normalized_language if self.config else "zh-CN"
+            self.config.normalized_language if self.config else ""
         )
         try:
             if final:

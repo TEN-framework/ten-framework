@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+LIVE_ENV_FILE="$(cd ../../../../ && pwd)/.env.live.asr.local"
+if [[ -f "${LIVE_ENV_FILE}" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "${LIVE_ENV_FILE}"
+  set +a
+fi
+: "${QWEN_ASR_LIVE_TEST:=1}"
+export QWEN_ASR_LIVE_TEST
+export PYTHONPATH=".ten/app:.ten/app/ten_packages/system/ten_runtime_python/lib:.ten/app/ten_packages/system/ten_runtime_python/interface:.ten/app/ten_packages/system/ten_ai_base/interface:${PYTHONPATH:-}"
+export TEN_APP_BASE_DIR=.ten/app
+pytest -s tests/test_live_auto_detect.py "$@"
