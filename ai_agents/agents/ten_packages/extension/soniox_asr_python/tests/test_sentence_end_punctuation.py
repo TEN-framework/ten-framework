@@ -21,7 +21,6 @@ from ten_runtime import (
 )
 from typing_extensions import override
 
-
 ExpectedResults = list[tuple[bool, str]]
 
 
@@ -150,6 +149,24 @@ def _property_json() -> dict[str, Any]:
         pytest.param("2.3", "en-US", False, id="en_decimal"),
         pytest.param("really!!!", "en-US", True, id="en_bang_cluster"),
         pytest.param("等等……", "zh-CN", True, id="zh_ellipsis"),
+        pytest.param(
+            (
+                " Welcome to China Daily Voice, seeing China and the world"
+                " from different perspectives."
+            ),
+            "en-US",
+            True,
+            id="soniox_leading_space_complete_sentence",
+        ),
+        pytest.param(
+            (
+                "Welcome to China Daily Voice, seeing China and the world"
+                " from different perspectives."
+            ),
+            "en-US",
+            True,
+            id="soniox_trimmed_complete_sentence",
+        ),
     ],
 )
 def test_ends_with_sentence_end_punctuation(
@@ -221,6 +238,36 @@ def test_non_zh_en_languages_skip_sentence_boundary_detection(
             "en-US",
             (9, 9),
             id="terminator_cluster",
+        ),
+        pytest.param(
+            [
+                " Welcome to China Daily",
+                " Voice, seeing China and the world",
+                " from",
+                " different",
+                " pers",
+                "p",
+                "ectiv",
+                "es.",
+            ],
+            "en-US",
+            (8, 8),
+            id="soniox_leading_space_token_stream",
+        ),
+        pytest.param(
+            [
+                "Welcome to China Daily",
+                " Voice, seeing China and the world",
+                " from",
+                " different",
+                " pers",
+                "p",
+                "ectiv",
+                "es.",
+            ],
+            "en-US",
+            (8, 8),
+            id="soniox_trimmed_first_token_stream",
         ),
     ],
 )

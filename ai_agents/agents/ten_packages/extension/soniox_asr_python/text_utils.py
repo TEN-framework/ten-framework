@@ -20,8 +20,7 @@ class SentenceBoundaryDetector:
 
     def ends_with_boundary(self, text: str, language: str) -> bool:
         """Return True when stripped text ends at a sentence boundary."""
-        stripped = text.rstrip()
-        if not stripped:
+        if not text.strip():
             return False
         return self._boundary_at_tail(text, language, None)
 
@@ -85,8 +84,12 @@ class SentenceBoundaryDetector:
     def _is_terminal_char(self, ch: str) -> bool:
         return ch in self.TERMINATOR_CHARS
 
+    def _normalize_boundary_text(self, text: str) -> str:
+        """Trim Soniox-style leading/trailing whitespace before boundary checks."""
+        return text.strip()
+
     def _tail_terminator_run_length(self, text: str) -> int:
-        stripped = text.rstrip()
+        stripped = self._normalize_boundary_text(text)
         run_length = 0
         while run_length < len(stripped):
             if not self._is_terminal_char(stripped[-(run_length + 1)]):
@@ -98,7 +101,7 @@ class SentenceBoundaryDetector:
         self, text: str, following_char: str | None
     ) -> bool | None:
         """Return boundary decision for digit-period cases, or None if not applicable."""
-        stripped = text.rstrip()
+        stripped = self._normalize_boundary_text(text)
         if len(stripped) < 2 or not stripped.endswith("."):
             return None
         if not stripped[-2].isdigit():
@@ -112,7 +115,7 @@ class SentenceBoundaryDetector:
         text: str,
         language_family: str,
     ) -> bool:
-        stripped = text.rstrip()
+        stripped = self._normalize_boundary_text(text)
         if not stripped:
             return False
         segmenter = self._get_segmenter(language_family)
@@ -140,7 +143,10 @@ class SentenceBoundaryDetector:
         if not self.supports_language(language):
             return False
 
-        stripped = text.rstrip()
+        stripped = self._normalize_boundary_text(text)
+        if not stripped:
+            return False
+
         run_length = self._tail_terminator_run_length(stripped)
         if run_length == 0:
             return False
