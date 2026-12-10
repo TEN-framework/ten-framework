@@ -7,7 +7,29 @@ The extension uses the official `typecast-python` SDK and Typecast's
 16-bit, mono. The extension strips the initial WAV header and forwards PCM16
 mono audio to TEN.
 
+## Python compatibility
+
+Python 3.11 through 3.14 uses the standard SDK from PyPI. For TEN's existing
+Python 3.10 environment, `requirements.txt` selects a SHA256-pinned
+`0.5.3+ten310.1` compatibility wheel from the SDK repository's separate TEN
+prerelease. It contains the same SDK source as 0.5.3 with adjusted package
+metadata; dependency minimums are unchanged.
+
+This exception is limited to the TEN integration. It does not restore general
+SDK support or security maintenance for end-of-life Python 3.10. No shared TEN
+Python runtime or builder changes are required.
+
+The extension imports `audioop`, which Python 3.13 and later no longer include.
+The SDK's support for those Python versions does not by itself establish that
+the TEN extension can run there. The TEN runtime validation below used Python
+3.10; Python 3.13 and later were not validated for this extension.
+
 ## Configuration
+
+Install `requirements.txt` to select the SDK dependency for the Python version.
+Set `params.model` to `ssfm-v21`, `ssfm-v30` (default), or `ssfm-v31`.
+For SSFM 3.1, select a voice compatible with that model.
+
 
 ```json
 {
@@ -57,6 +79,8 @@ from PCM actually emitted, so shorter returned audio produces a shorter media
 duration. This setting does not guarantee lower time to first byte.
 
 See the [Typecast Python SDK documentation](https://typecast.ai/docs/sdk/python).
+`params.seed` is no longer supported; remove it from existing configurations.
+
 ## Word timestamps
 
 Set the top-level property `enable_words` (default `false`, next to `params`)
