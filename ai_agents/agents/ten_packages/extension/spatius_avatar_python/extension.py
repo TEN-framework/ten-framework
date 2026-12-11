@@ -15,9 +15,11 @@ from ten_ai_base.config import BaseConfig
 from ten_ai_base.utils import encrypt
 from spatius import (
     AgoraEgressConfig,
+    AgoraTransportConfig,
     AudioFormat,
     OggOpusEncoderConfig,
-    new_avatar_session,
+    new_prism_session,
+    new_spectrum_session,
 )
 
 from .avatar_base import AsyncAvatarBaseExtension
@@ -32,6 +34,7 @@ class SpatiusParams(TypedDict, total=False):
     spatius_api_key: str
     spatius_app_id: str
     spatius_avatar_id: str
+    model: str
     agora_uid: str
     agora_token: str
     agora_appid: str
@@ -50,6 +53,7 @@ class SpatiusConfig(BaseConfig):
     spatius_api_key: str = ""
     spatius_app_id: str = ""
     spatius_avatar_id: str = ""
+    model: str = "prism"
 
     agora_uid: str = ""
     agora_token: str = ""
@@ -78,6 +82,9 @@ class SpatiusConfig(BaseConfig):
 
         if "spatius_avatar_id" in self.params:
             self.spatius_avatar_id = self.params["spatius_avatar_id"]
+
+        if "model" in self.params:
+            self.model = self.params["model"]
 
         if "agora_uid" in self.params:
             self.agora_uid = self.params["agora_uid"]
@@ -143,6 +150,9 @@ class SpatiusConfig(BaseConfig):
         if self.sample_rate <= 0:
             raise ValueError("sample_rate must be greater than 0")
 
+        if self.model not in ("prism", "spectrum"):
+            raise ValueError("params.model must be prism or spectrum")
+
         try:
             self.audio_format = AudioFormat(self.audio_format).value
         except ValueError as exc:
@@ -169,9 +179,13 @@ class SpatiusConfig(BaseConfig):
             raise ValueError("session_expire_minutes must be greater than 0")
 
         try:
-            int(self.agora_uid)
+            uid = int(self.agora_uid)
         except ValueError as exc:
             raise ValueError("params.agora_uid must be an integer") from exc
+        if self.model == "spectrum" and not 1 <= uid <= 2**32 - 1:
+            raise ValueError(
+                "Spectrum requires params.agora_uid in 1..4294967295"
+            )
 
     def resolve_agora_token(self) -> str:
         """Return configured Agora token or generate one from app cert."""
@@ -265,6 +279,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 f"{self._masked_api_key()}, "
                 f"app_id={self.config.spatius_app_id}, "
                 f"avatar_id={self.config.spatius_avatar_id}, "
+                f"model={self.config.model}, "
                 f"region={self._region() or '(sdk default)'}, "
                 f"agora_uid={self.config.agora_uid}, "
                 f"agora_token={self._masked_agora_token()}, "
@@ -323,15 +338,8 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
             f"[Spatius] Connecting (avatar_id={self.config.spatius_avatar_id})"
         )
 
-        # Create avatar session using spatius with Agora egress.
         avatar_uid = int(self.config.agora_uid)
         agora_token = self.config.resolve_agora_token()
-        agora_egress = AgoraEgressConfig(
-            channel_name=self.config.agora_channel,
-            token=agora_token,
-            uid=avatar_uid,
-            publisher_id=self.config.agora_uid,
-        )
 
         session_kwargs = {
             "api_key": self.config.spatius_api_key,
@@ -342,8 +350,6 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
             "sample_rate": self.config.sample_rate,
             "audio_format": AudioFormat(self.config.audio_format),
             "ogg_opus_encoder": self._ogg_opus_encoder_config(),
-            "agora_egress": agora_egress,
-            "transport_frames": self._on_frame_received,
             "on_error": self._on_error,
             "on_close": self._on_close,
         }
@@ -351,7 +357,26 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         if region:
             session_kwargs["region"] = region
 
-        self.session = new_avatar_session(**session_kwargs)
+        if self.config.model == "spectrum":
+            self.session = new_spectrum_session(
+                transport=AgoraTransportConfig(
+                    channel_name=self.config.agora_channel,
+                    token=agora_token,
+                    uid=avatar_uid,
+                ),
+                **session_kwargs,
+            )
+        else:
+            self.session = new_prism_session(
+                agora_egress=AgoraEgressConfig(
+                    channel_name=self.config.agora_channel,
+                    token=agora_token,
+                    uid=avatar_uid,
+                    publisher_id=self.config.agora_uid,
+                ),
+                transport_frames=self._on_frame_received,
+                **session_kwargs,
+            )
 
         # Initialize session (obtains authentication token)
         await self.session.init()
