@@ -8,8 +8,7 @@ import re
 import time
 from typing import Any, AsyncGenerator, Literal
 
-import httpx
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from pydantic import BaseModel, Field
 
 from ten_ai_base.struct import (
@@ -151,7 +150,9 @@ class AnthropicLLM:
         self.http_client = None
         if config.proxy_url:
             ten_env.log_info(f"Setting httpx proxy: {config.proxy_url}")
-            self.http_client = httpx.AsyncClient(proxy=config.proxy_url)
+            # The SDK's own client class: anthropic 1.0 moved to httpx2 and
+            # rejects an `httpx.AsyncClient` with a TypeError.
+            self.http_client = DefaultAsyncHttpxClient(proxy=config.proxy_url)
 
         default_headers: dict[str, str] = {}
         for key, value in config.custom_headers.items():
@@ -432,6 +433,14 @@ class AnthropicLLM:
                 self.ten_env.log_debug(
                     f"dropping '{key}': adaptive thinking does not accept it"
                 )
+                continue
+            if key in THINKING_INCOMPATIBLE_PARAMS:
+                # anthropic 1.0 removed these keyword arguments from
+                # messages.create() and .stream(). The API still takes them
+                # for models without adaptive thinking, so send them in the
+                # request body, which works on every SDK version.
+                self.ten_env.log_debug(f"set anthropic param: {key} = {value}")
+                req.setdefault("extra_body", {})[key] = value
                 continue
             self.ten_env.log_debug(f"set anthropic param: {key} = {value}")
             req[key] = value
