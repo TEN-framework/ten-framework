@@ -1,0 +1,7 @@
+{
+  "params": {
+    "api_key": "invalid",
+    "model": "rumble-2",
+    "language": "en"
+  }
+}
