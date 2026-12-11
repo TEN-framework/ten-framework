@@ -2,7 +2,7 @@ import copy
 import re
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ten_ai_base import utils
@@ -36,6 +36,12 @@ class SpekoASRConfig(BaseModel):
     # 0 retries a lost connection until stop; N > 0 latches a fatal
     # retry_exhausted after N failed reconnect attempts.
     max_reconnect_attempts: int = Field(default=0, ge=0)
+    # Continue a dropped stream in a new Router session that replays the
+    # recent audio, instead of starting over and losing the outage's audio.
+    # "auto": only a stream whose session has sent covered_ms (an exact
+    # seam); before that a drop starts over as with false. True: every
+    # stream the Router confirms. False: never.
+    continuation: bool | Literal["auto"] = "auto"
 
     @field_validator("sample_rate")
     @classmethod
@@ -75,6 +81,7 @@ class SpekoASRConfig(BaseModel):
             "finalize_timeout_sec",
             "buffer_duration_ms",
             "max_reconnect_attempts",
+            "continuation",
         ):
             if name in values:
                 setattr(self, name, values.pop(name))
