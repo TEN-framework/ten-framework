@@ -80,11 +80,13 @@ streaming.
 For each segment the extension sends one `tts_text_result` before that
 segment's audio:
 
-- `words[].start_ms` is on the request's audio timeline in milliseconds: 0 is
-  the first audio of the `request_id`, and later segments of the same request
-  are offset by the audio already produced for it.
-- Audio frames carry the same clock in `timestamp`: 0 for the request's first
-  frame, then the duration of the PCM sent before each frame. The endpoint
+- `words[].start_ms` and the result's `start_ms` are wall-clock times in Unix
+  epoch milliseconds, as other TTS extensions send: the time the request's
+  first words or audio arrived, plus the word's offset in the request's audio.
+  Later segments of the same request are offset by the audio already produced
+  for it.
+- Audio frames carry the same clock in `timestamp`: that start time for the
+  request's first frame, plus the duration of the PCM sent before each frame. The endpoint
   returns 44.1 kHz WAV, which is converted to the 32 kHz output.
 - A `" "` word with `duration_ms` 0 is inserted between words, so the
   concatenated `text` is space separated.
