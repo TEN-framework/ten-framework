@@ -16,6 +16,7 @@ from ten_packages.extension.kalpa_tts_python.config import (
 )
 from ten_packages.extension.kalpa_tts_python.extension import _split
 from ten_packages.extension.kalpa_tts_python.kalpa_tts import (
+    KalpaTTSClient,
     _error_from_close,
     _error_from_message,
 )
@@ -39,7 +40,7 @@ def test_defaults_need_only_a_key():
     config.check()
     path = f"/v1/tts/{DEFAULT_VOICE_ID}/stream"
     assert config.websocket_url == "wss://api.kalpalabs.ai" + path
-    assert config.session_message() == {
+    assert KalpaTTSClient.session_message(config) == {
         "type": "initializeConnection",
         "api_key": KEY,
         "model": DEFAULT_MODEL,
@@ -65,7 +66,7 @@ def test_settings_leave_params_and_the_rest_is_passed_to_kalpa():
     )
     config.check()
     assert config.params == generation
-    message = config.session_message()
+    message = KalpaTTSClient.session_message(config)
     assert (message["model"], message["sample_rate"]) == ("kalpa-tts-2", 16000)
     assert message["output_format"] == "pcm_s16le"
     assert message["generation_config"] == {"chunk_length_schedule": [50, 120]}
@@ -76,8 +77,8 @@ def test_settings_leave_params_and_the_rest_is_passed_to_kalpa():
     empty = load({"voice_id": "", "model": None, "chunk_length_schedule": []})
     empty.check()
     assert (empty.voice_id, empty.model) == (DEFAULT_VOICE_ID, DEFAULT_MODEL)
-    assert empty.session_message()["generation_config"] == {}
-    assert "params" not in empty.session_message()
+    assert KalpaTTSClient.session_message(empty)["generation_config"] == {}
+    assert "params" not in KalpaTTSClient.session_message(empty)
 
 
 @pytest.mark.parametrize(
@@ -88,7 +89,7 @@ def test_only_the_sample_rates_kalpa_offers_are_accepted(rate):
     for accepted in SAMPLE_RATES:
         config = load({"sample_rate": accepted})
         config.check()
-        assert config.session_message()["sample_rate"] == accepted
+        assert KalpaTTSClient.session_message(config)["sample_rate"] == accepted
     with pytest.raises(ValueError, match="sample_rate"):
         load({"sample_rate": rate}).check()
     with pytest.raises(ValueError, match="sample_rate"):
@@ -111,55 +112,57 @@ def test_only_the_sample_rates_kalpa_offers_are_accepted(rate):
 )
 def test_other_settings_that_cannot_work_are_rejected(schedule):
     with pytest.raises(ValueError, match="chunk_length_schedule"):
-        load({"chunk_length_schedule": schedule})
+        load({"chunk_length_schedule": schedule}).check()
     with pytest.raises(ValueError, match="api_key"):
         load({"api_key": ""}).check()
     with pytest.raises(ValueError, match="voice_id"):
         load(voice_id="").check()
 
 
-def test_endpoint_precedence():
-    urls = {
-        "url": "wss://nested.test/tts/{voice_id}",
-        "base_url": "wss://b.test/",
-    }
-    nested = load({**urls, "voice_id": "v1"}, url="wss://top.test/tts")
-    assert nested.websocket_url == "wss://nested.test/tts/v1"
-    # A blank `params.url` is no endpoint.
-    top = load({**urls, "url": " "}, url="wss://top.test/tts")
-    assert top.websocket_url == "wss://top.test/tts"
-    base = load({"base_url": urls["base_url"], "voice_id": "v1"})
-    assert base.websocket_url == "wss://b.test/v1/tts/v1/stream"
-    # The endpoint is never sent to Kalpa as a generation parameter.
-    assert "params" not in nested.session_message()
+def test_only_params_base_url_selects_the_endpoint():
+    config = load(
+        {
+            "base_url": "wss://b.test/",
+            "voice_id": "v1",
+            "url": "wss://nested.test/",
+        },
+        url="wss://top.test/",
+    )
+    config.check()
+    assert config.websocket_url == "wss://b.test/v1/tts/v1/stream"
+    assert not config.params
+    assert load(base_url="ws://top.test").websocket_url.startswith(
+        "wss://api.kalpalabs.ai/"
+    )
 
 
 @pytest.mark.parametrize(
-    "setting",
+    "address",
     [
-        {"base_url": "https://api.kalpalabs.ai"},
-        {"base_url": "api.kalpalabs.ai"},
-        {"base_url": "wss://"},
-        {"base_url": "wss://api.kalpalabs.ai:port"},
-        {"url": f"http://example.test/tts?token={KEY}"},
+        "https://api.kalpalabs.ai",
+        "api.kalpalabs.ai",
+        "wss://",
+        "wss://api.kalpalabs.ai:port",
+        f"wss://example.test?token={KEY}",
+        f"wss://user:{KEY}@example.test",
     ],
 )
-def test_an_endpoint_that_is_not_a_websocket_address_is_rejected(setting):
+def test_invalid_base_url_is_rejected_without_logging_it(address):
+    config = load({"base_url": address})
     with pytest.raises(ValueError, match="endpoint") as raised:
-        load(setting).check()
+        config.check()
     assert KEY not in str(raised.value)
+    assert KEY not in config.to_str()
 
 
 def test_the_key_is_not_logged_or_reported():
-    address = f"wss://user:{KEY}@example.test:8443/tts/{{voice_id}}"
-    config = load({"token": KEY}, url=f"{address}?token={KEY}#{KEY}")
-    assert config.safe_url == f"wss://example.test:8443/tts/{DEFAULT_VOICE_ID}"
+    config = load({"token": KEY, "base_url": "ws://[::1]:9000/"})
+    assert (
+        config.websocket_url
+        == f"ws://[::1]:9000/v1/tts/{DEFAULT_VOICE_ID}/stream"
+    )
     assert KEY not in config.to_str(sensitive_handling=True)
-    # The connection itself still uses the address as it was given.
-    assert KEY in config.websocket_url
     assert KEY in config.to_str(sensitive_handling=False)
-    local = load({"base_url": "ws://[::1]:9000/"})
-    assert local.safe_url == f"ws://[::1]:9000/v1/tts/{DEFAULT_VOICE_ID}/stream"
 
 
 def test_long_text_is_cut_at_a_space():
@@ -199,11 +202,10 @@ def test_other_failures_are_worth_a_reconnect():
         assert (error.permanent, error.error_type, error.message) == (
             False,
             "connection_closed",
-            "try again",
+            f"Kalpa closed the connection (code {code})",
         )
     assert not _error_from_message(
         {"error": {"type": "invalid_request"}}
     ).permanent
     failed = {"error": {"type": "inference_error"}, "response_id": "resp_1"}
-    error = _error_from_message(failed)
-    assert (error.permanent, error.response_id) == (False, "resp_1")
+    assert not _error_from_message(failed).permanent

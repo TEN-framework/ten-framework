@@ -42,10 +42,8 @@ RECONNECT_MAX_DELAY_S = 8.0
 # A session that stayed open this long, or delivered a message, worked. One
 # that ends sooner without either counts as another failed connection.
 STABLE_SESSION_S = 10.0
-# Kalpa refuses to start an utterance while it is at capacity. Nothing was
-# generated, so the request is sent again after at least this long.
-OVERLOADED = "overloaded"
-OVERLOADED_RETRY_DELAY_S = 1.0
+# Without a prompt cancellation acknowledgement, use a fresh session.
+CANCEL_TIMEOUT_S = 0.5
 
 # Failures no reconnect can fix: the key, the account, the voice or the model
 # has to change first. Each has its own close code.
@@ -72,7 +70,6 @@ class KalpaTTSError(Exception):
         message: str,
         *,
         permanent: bool = False,
-        response_id: str | None = None,
         code: int = 0,
     ) -> None:
         super().__init__(message)
@@ -80,8 +77,6 @@ class KalpaTTSError(Exception):
         self.message = message
         # True when retrying cannot succeed without a configuration change.
         self.permanent = permanent
-        # Set when Kalpa attributes the failure to one utterance.
-        self.response_id = response_id
         # WebSocket close code, when the connection closed with one.
         self.code = code
 
@@ -95,10 +90,10 @@ def _error_from_message(
     error_type = str(body.get("type") or "error")
     return KalpaTTSError(
         error_type,
-        str(body.get("message") or error_type),
+        # Vendor messages can quote the text or credentials sent to Kalpa.
+        f"Kalpa reported {error_type}",
         permanent=error_type in PERMANENT_CLOSE_CODES.values()
         or (opening and error_type == INVALID_REQUEST),
-        response_id=message.get("response_id"),
     )
 
 
@@ -112,8 +107,7 @@ def _error_from_close(
         error_type = INVALID_REQUEST
     return KalpaTTSError(
         error_type or "connection_closed",
-        (frame.reason if frame else "")
-        or f"Kalpa closed the connection (code {code})",
+        f"Kalpa closed the connection (code {code})",
         permanent=error_type is not None,
         code=code,
     )
@@ -123,7 +117,7 @@ class KalpaTTSClient:
     """Keeps one Kalpa session open and reports what arrives on it.
 
     The listener (the extension) implements `on_connecting`, `on_connected`,
-    `on_disconnected`, `on_session_ready`, `on_audio`, `on_response_done`,
+    `on_disconnected`, `on_audio`, `on_response_done`,
     `on_response_error` and `on_connection_failed`. Events are delivered one
     at a time, in the order they arrive. After `stop()` nothing more is
     delivered, so a stopped client cannot touch a later request.
@@ -141,13 +135,15 @@ class KalpaTTSClient:
         # Set while the client is ready, has given up, or has been stopped:
         # every state in which waiting longer changes nothing.
         self._settled = asyncio.Event()
+        self._cancelled = asyncio.Event()
         self.failed: KalpaTTSError | None = None
         # Whether the current connection has delivered a message.
         self._heard = False
 
-    def start(self) -> None:
+    def start(self) -> asyncio.Task:
         if self._task is None:
             self._task = asyncio.create_task(self._run())
+        return self._task
 
     def stop(self) -> None:
         """Drop the connection now. Nothing is awaited and nothing more is
@@ -155,11 +151,27 @@ class KalpaTTSClient:
         self._stopped = True
         self._listener = None
         self._settled.set()
-        ws, self._ws = self._ws, None
+        self._ws = None
         if self._task is not None and self._task is not asyncio.current_task():
             self._task.cancel()
-        if ws is not None:
-            asyncio.create_task(self._close(ws))
+
+    async def cancel(self) -> bool:
+        """Discard the entire turn. Only a cancelled ack makes reuse safe."""
+        ws = self._ws
+        if ws is None:
+            return False
+        self._cancelled.clear()
+
+        async def cancel_and_wait() -> None:
+            await ws.send(json.dumps({"type": "cancelResponse"}))
+            await self._cancelled.wait()
+
+        try:
+            await asyncio.wait_for(cancel_and_wait(), CANCEL_TIMEOUT_S)
+        except Exception:
+            # Never return a session with an uncertain cancel to the caller.
+            return False
+        return self._ws is ws
 
     async def wait_ready(self) -> bool:
         """Wait for a session. False when the client gave up or was stopped."""
@@ -195,28 +207,22 @@ class KalpaTTSClient:
                 self._ws = ws
                 self._settled.set()
                 await self._emit("on_connected")
-                await self._emit("on_session_ready")
                 error = await self._receive(ws)
             except KalpaTTSError as exc:
                 error = exc
             except Exception as exc:
                 # Whatever failed, the client goes on: a task that ended
                 # here would leave every request waiting for a session.
-                # The library may quote the address, which can hold a key.
-                error = KalpaTTSError(
-                    "connection_error",
-                    (str(exc) or type(exc).__name__).replace(
-                        self._config.websocket_url, self._config.safe_url
-                    ),
-                )
+                error = KalpaTTSError("connection_error", type(exc).__name__)
             finally:
                 self._ws = None
+                self._cancelled.set()
                 if not self._stopped:
                     # Not ready, and not given up on either: senders wait.
                     self._settled.clear()
                 if ws is not None:
-                    asyncio.create_task(self._close(ws))
-            if self._stopped:
+                    await self._close(ws)
+            if self._stopped or error is None:
                 return
 
             if ws is not None and (
@@ -241,19 +247,36 @@ class KalpaTTSClient:
             if not will_retry:
                 return
             delay = RECONNECT_BASE_DELAY_S * 2 ** (failures - 1)
-            if error.error_type == OVERLOADED:
-                delay = max(delay, OVERLOADED_RETRY_DELAY_S)
             await asyncio.sleep(min(delay, RECONNECT_MAX_DELAY_S))
+
+    @staticmethod
+    def session_message(config: KalpaTTSConfig) -> dict[str, Any]:
+        generation = {}
+        if config.chunk_length_schedule:
+            generation["chunk_length_schedule"] = config.chunk_length_schedule
+        message = {
+            "type": "initializeConnection",
+            "api_key": config.api_key,
+            "model": config.model,
+            "output_format": "pcm_s16le",
+            "sample_rate": config.sample_rate,
+            # Even an empty generation_config enables sentence streaming.
+            "generation_config": generation,
+        }
+        if config.params:
+            message["params"] = config.params
+        return message
 
     async def _open_session(self) -> Any:
         ws = await websockets.connect(
             self._config.websocket_url,
             open_timeout=SESSION_TIMEOUT_S,
+            close_timeout=CANCEL_TIMEOUT_S,
             max_size=MAX_MESSAGE_BYTES,
         )
         try:
             # Never log this message: it carries the API key.
-            await ws.send(json.dumps(self._config.session_message()))
+            await ws.send(json.dumps(self.session_message(self._config)))
             raw = await asyncio.wait_for(ws.recv(), SESSION_TIMEOUT_S)
             message = json.loads(raw)
             if not isinstance(message, dict):
@@ -265,12 +288,12 @@ class KalpaTTSClient:
         except ConnectionClosed as exc:
             raise _error_from_close(exc, opening=True) from exc
         except ValueError as exc:
-            asyncio.create_task(self._close(ws))
+            await self._close(ws)
             raise KalpaTTSError(
                 "protocol_error", f"Unreadable session reply: {exc}"
             ) from exc
         except BaseException:
-            asyncio.create_task(self._close(ws))
+            await self._close(ws)
             raise
         self._ten_env.log_debug(
             f"vendor_status: session created "
@@ -280,11 +303,11 @@ class KalpaTTSClient:
         )
         return ws
 
-    async def _receive(self, ws: Any) -> KalpaTTSError:
+    async def _receive(self, ws: Any) -> KalpaTTSError | None:
         """Deliver messages until the connection ends; return why it ended."""
         keepalive = asyncio.create_task(self._keepalive(ws))
         try:
-            while True:
+            while not self._stopped:
                 raw = await ws.recv()
                 # Taken before any decoding: it ends the TTFB interval.
                 received_at = time.monotonic()
@@ -296,7 +319,9 @@ class KalpaTTSClient:
                     continue
                 self._heard = True
                 kind = message.get("type")
-                if kind == "responseAudio":
+                if kind == "cancelled":
+                    self._cancelled.set()
+                elif kind == "responseAudio":
                     pcm = message.get("pcm_b64")
                     try:
                         pcm = base64.b64decode(pcm or "", validate=True)
@@ -318,17 +343,15 @@ class KalpaTTSClient:
                     )
                 elif kind == "error":
                     error = _error_from_message(message)
-                    # Kalpa closes the connection after a fatal error. After
-                    # an `overloaded` refusal it may keep it and cancel the
-                    # response; a new connection takes the request again
-                    # either way.
-                    if message.get("fatal") or error.error_type == OVERLOADED:
+                    if message.get("fatal") or error.permanent:
                         return error
                     await self._emit("on_response_error", error)
+            return None
         except ConnectionClosed as exc:
             return _error_from_close(exc)
         finally:
             keepalive.cancel()
+            await asyncio.gather(keepalive, return_exceptions=True)
 
     async def _keepalive(self, ws: Any) -> None:
         """An empty `sendText` is a no-op for Kalpa and resets its idle timer."""

@@ -49,6 +49,7 @@ class MockKalpaServer:
         # Scripted behaviour, set by a test:
         # the next session is not created until `release()`;
         self.hold_session = False
+        self.ignore_cancel = False
         # the next N connections are closed before their session is created;
         self.fail_sessions = 0
         # every session is refused with this error type and close code;
@@ -112,7 +113,7 @@ class MockKalpaServer:
 
     async def _handle(self, ws: Any) -> None:
         session: dict[str, Any] = {"opened_at": time.monotonic(), "init": None}
-        session.update(utterances=[], keepalives=0)
+        session.update(utterances=[], keepalives=0, cancels=0)
         self.sessions.append(session)
         try:
             init = session["init"] = json.loads(await ws.recv())
@@ -142,6 +143,17 @@ class MockKalpaServer:
         started: tuple[str, str] | None = None
         async for raw in ws:
             message = json.loads(raw)
+            if message.get("type") == "cancelResponse":
+                assert "response_id" not in message
+                session["cancels"] += 1
+                if started:
+                    # These were already in flight when the cancel arrived.
+                    await self._audio(ws, started[0], 1)
+                    await self._done(ws, started[0], "cancelled")
+                buffer, started = "", None
+                if not self.ignore_cancel:
+                    await self._send(ws, type="cancelled")
+                continue
             if message.get("type") != "sendText":
                 continue
             text = message.get("text") or ""
@@ -184,6 +196,17 @@ class MockKalpaServer:
                     await self._audio(ws, started[0], 0)
             if flush:
                 (response_id, how), started = started, None
+                if how == "echo":
+                    await self._send(
+                        ws,
+                        type="error",
+                        fatal=False,
+                        error={
+                            "type": "invalid_request",
+                            "message": f"Cannot say {buffer!r}",
+                        },
+                    )
+                    how = "cancel"
                 session["utterances"].append(buffer)
                 buffer = ""
                 if not await self._respond(ws, response_id, how, spoken):

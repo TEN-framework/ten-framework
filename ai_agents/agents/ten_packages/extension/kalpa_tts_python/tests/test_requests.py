@@ -16,12 +16,9 @@ from ten_packages.extension.kalpa_tts_python.config import (
 from harness import OK, run
 from mock_server import AUDIO, AUDIO_MS, FIRST, SAMPLE_RATE
 
-SECRET = "sk-live-not-a-real-key-0123456789"
-
 
 def test_one_request_is_one_audio_lifecycle(server, config):
     endpoint = f"{server.url}/v1/tts/{{voice_id}}/stream"
-    config["params"]["url"] = f"{endpoint}?token={SECRET}"
     first = "This first sentence is long enough for Kalpa to start speaking."
 
     async def script(rec):
@@ -49,13 +46,12 @@ def test_one_request_is_one_audio_lifecycle(server, config):
     assert end["request_total_audio_duration_ms"] == AUDIO_MS
     metadata = end["metadata"]
     assert (metadata["session_id"], metadata["turn_id"]) == ("session", 1)
-    # The endpoint is reported without the token it was given with.
     assert metadata["vendor_metadata"] == {
         "url": endpoint.format(voice_id=DEFAULT_VOICE_ID),
         "model": DEFAULT_MODEL,
         "voice_id": DEFAULT_VOICE_ID,
     }
-    assert SECRET not in repr(rec.events) and not rec.errors()
+    assert not rec.errors()
 
 
 def test_interleaved_requests_keep_their_own_text_and_metrics(server, config):
@@ -121,19 +117,13 @@ def test_a_long_request_continues_in_a_second_utterance(server, config):
 
 
 def test_ttfb_runs_from_the_text_sent_to_the_first_audio(server, config, clock):
-    # The first connection drops at r1's text and the next session is slow
-    # to open. TTFB starts when the text goes out on the connection that
-    # answers: neither wait is part of it.
-    server.drop_on_text = 1
+    # The handshake precedes the first text and is excluded from TTFB.
+    server.hold_session = True
     server.holds = [0]
 
     async def script(rec):
-        await rec.until(lambda: rec.of("connection_status_changed")[1:])
-        server.hold_session = True
         await rec.say("r1", "Hello world.")
-        await rec.until(
-            lambda: server.sessions[1:] and server.sessions[1]["init"]
-        )
+        await rec.until(lambda: server.sessions and server.sessions[0]["init"])
         clock.advance(500)
         server.release()
         await rec.until(lambda: server.utterances)
@@ -145,10 +135,7 @@ def test_ttfb_runs_from_the_text_sent_to_the_first_audio(server, config, clock):
 
 
 def test_usage_is_reported_once_for_each_request(server, config):
-    texts = ["Sent twice.", "Fails before audio.", "Heard in full."]
-    # The first connection drops at r1's text, so r1 is sent again. The
-    # response to r2 fails before it has any audio.
-    server.drop_on_text = 1
+    texts = ["Sent once.", "Fails before audio.", "Heard in full."]
     server.responses = ["", "error"]
 
     async def script(rec):
@@ -156,9 +143,8 @@ def test_usage_is_reported_once_for_each_request(server, config):
             await rec.say(f"r{turn}", text)
 
     rec = run(config, script, "r3")
-    # Not twice for the text sent again, and not with the next request for
-    # the one that failed.
-    assert rec.metric("output_characters") == [(1, 11), (2, 19), (3, 14)]
+    # The failed request's characters must not leak into the next request.
+    assert rec.metric("output_characters") == [(1, 10), (2, 19), (3, 14)]
 
 
 @pytest.mark.parametrize("dump", [True, False])
@@ -185,3 +171,59 @@ def test_dump_writes_the_audio_of_each_request(server, config, tmp_path, dump):
     assert files == {
         f"kalpa_dump_{name}.pcm": pcm for name, pcm in heard.items()
     }
+
+
+@pytest.mark.parametrize("text", ["...", "😀"])
+def test_non_word_input_does_not_block_the_next_request(server, config, text):
+    async def script(rec):
+        await rec.say("r1", text)
+        await rec.say("r2", "Hello.")
+
+    rec = run(config, script, "r2")
+    assert server.utterances == [text, "Hello."]
+    assert rec.ends() == [("r1", OK), ("r2", OK)]
+    assert not rec.errors()
+
+
+@pytest.mark.parametrize(
+    "enabled, expected", [(True, "example. com"), (False, "example.com")]
+)
+def test_domain_split_at_the_dot(server, config, enabled, expected):
+    if not enabled:
+        config["sentence_spacing"] = False
+
+    async def script(rec):
+        await rec.say("r1", "example.", end=False)
+        await rec.say("r1", "com")
+
+    rec = run(config, script, "r1")
+    assert server.utterances == [expected]
+    assert rec.ends() == [("r1", OK)]
+
+
+def test_finish_request_preserves_ten_ai_base_queue_contract(running):
+    """Fail explicitly if the 0.7.65 fields or queue ordering change."""
+    from unittest.mock import Mock
+    from ten_ai_base.struct import TTSTextInput
+    from ten_ai_base.tts2 import RequestState
+
+    ext = running.extension.KalpaTTSExtension("kalpa_tts_python")
+    ext.ten_env = Mock()
+    first = TTSTextInput(request_id="r2", text="first")
+    last = TTSTextInput(request_id="r2", text="last", text_input_end=True)
+    assert ext._processing_request_id is None
+    assert not ext._pending_messages
+    assert not ext.input_queue._queue
+    ext._processing_request_id = "r1"
+    ext.request_states["r1"] = RequestState.FINALIZING
+    ext._pending_messages["r2"] = [first]
+
+    async def finish_first():
+        await ext.input_queue.put(last)
+        await ext.finish_request("r1")
+
+    asyncio.run(finish_first())
+    assert ext.request_states["r1"] == RequestState.COMPLETED
+    assert ext._processing_request_id == "r2"
+    assert not ext._pending_messages
+    assert list(ext.input_queue._queue) == [first, last]

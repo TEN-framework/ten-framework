@@ -1,4 +1,4 @@
-"""Kalpa sendText text and responseAudio audio, one request per connection."""
+"""Observe sequential Kalpa requests on a shared WebSocket session."""
 
 import base64
 import json
@@ -20,7 +20,7 @@ class KalpaObserver(ConnectionObserver):
         message = _message(raw)
         # The session message and the empty keepalive carry no text to speak.
         if message.get("type") == "sendText" and (message.get("text") or "").strip():
-            # Requests are serialized, and an interrupted one ends its connection.
+            # Requests are serialized, including cancellation acknowledgements.
             return request_id
         return None
 

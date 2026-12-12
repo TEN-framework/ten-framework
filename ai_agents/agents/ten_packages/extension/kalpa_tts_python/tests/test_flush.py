@@ -8,56 +8,38 @@ import asyncio
 import pytest
 
 from harness import ERROR, INTERRUPTED, NON_FATAL, OK, run
-from mock_server import AUDIO, CHUNKS, FIRST, SAMPLE_RATE
+from mock_server import AUDIO, FIRST, SAMPLE_RATE
 
 
-def test_a_flush_interrupts_and_the_next_request_gets_a_new_session(
-    server, config
+@pytest.mark.parametrize("acknowledge", [True, False])
+def test_a_flush_reuses_the_session_only_after_cancelled(
+    server, config, acknowledge
 ):
-    # Kalpa keeps sending audio until the connection is gone.
-    server.chunks = [b"\x05\x00" * 240] * 60
-    server.chunk_delay_s = 0.01
-    heard = []
+    # Send the first chunk and hold the rest until the utterance is flushed.
+    server.ignore_cancel = not acknowledge
+    first = "This sentence is long enough to start speaking before the flush."
 
     async def script(rec):
-        await rec.say("r1", "A long reply.")
-        await rec.until(lambda: len(rec.of("pcm_frame")) >= 3)
-        # The second flush finds the session that replaced r1's.
+        await rec.say("r1", first, end=False)
+        await rec.until(lambda: rec.audio)
         await rec.flush(wait=False)
         await rec.flush()
-        heard.append(bytes(rec.audio))
-        # Nothing of r1 arrives after its flush.
-        await asyncio.sleep(0.3)
-        server.chunks = CHUNKS
         await rec.say("r2", "This one completes.")
         await rec.until(lambda: rec.ended("r2"))
-        # A flush with nothing to interrupt.
         await rec.flush()
         await rec.say("r3", "So does this one.")
 
     rec = run(config, script, "r3")
     assert rec.ends() == [("r1", INTERRUPTED), ("r2", OK), ("r3", OK)]
-    assert 0 < len(heard[0]) < 60 * 480
-    assert bytes(rec.audio) == heard[0] + AUDIO * 2
-    first = rec.of("tts_audio_end")[0]
-    assert first["request_total_audio_duration_ms"] == (
-        len(heard[0]) * 1000 // (SAMPLE_RATE * 2)
+    assert bytes(rec.audio) == FIRST + AUDIO * 2
+    assert rec.of("tts_audio_end")[0]["request_total_audio_duration_ms"] == (
+        len(FIRST) * 1000 // (SAMPLE_RATE * 2)
     )
-    # r1 ends after its last frame and before the flush is reported done.
-    names = rec.names()
-    end, flush_end = names.index("tts_audio_end"), names.index("tts_flush_end")
-    assert end < flush_end and "pcm_frame" not in names[end:flush_end]
+    assert rec.before("tts_audio_end", "tts_flush_end")
     assert [f["flush_id"] for f in rec.of("tts_flush_end")] == ["flush"] * 3
-    # Only r1's session was dropped. The one that replaced it served r2
-    # and r3: the other two flushes left it alone.
-    assert [session["utterances"] for session in server.sessions] == [
-        ["A long reply."],
-        ["This one completes.", "So does this one."],
-    ]
-    statuses = [s["current"] for s in rec.of("connection_status_changed")]
-    assert " ".join(statuses[:5]) == (
-        "connecting connected disconnected connecting connected"
-    )
+    assert len(server.sessions) == (1 if acknowledge else 2)
+    assert server.sessions[0]["cancels"] == 1
+    assert server.utterances == ["This one completes.", "So does this one."]
     assert not rec.errors()
 
 
@@ -71,7 +53,7 @@ def test_a_request_with_no_audio_yet_can_be_flushed_or_stopped(
         server.hold_session = True
         waiting = lambda: server.sessions and server.sessions[0]["init"]
     elif stage == "sending":
-        # r1's text is stuck on its way out, and its sender holds the lock.
+        # r1's text is stuck on its way out.
         waiting = request.getfixturevalue("blocked_send").is_set
     else:
         # Kalpa has the text and has sent nothing yet.
@@ -259,7 +241,7 @@ def test_late_events_of_a_replaced_connection_do_not_reach_the_next_request(
 
     def recorded_start(self):
         clients.append((self, asyncio.get_running_loop()))
-        start(self)
+        return start(self)
 
     monkeypatch.setattr(kalpa_tts.KalpaTTSClient, "start", recorded_start)
     server.holds = [1]

@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "kalpa_tts_python",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "dependencies": [
     {
       "type": "system",
@@ -11,14 +11,7 @@
     {
       "type": "system",
       "name": "ten_ai_base",
-      "version": "0.7"
-    }
-  ],
-  "dev_dependencies": [
-    {
-      "type": "system",
-      "name": "pytest_ten",
-      "version": "0.11.73"
+      "version": "=0.7.65"
     }
   ],
   "package": {
@@ -41,9 +34,6 @@
     ],
     "property": {
       "properties": {
-        "url": {
-          "type": "string"
-        },
         "params": {
           "type": "object",
           "properties": {
@@ -60,9 +50,6 @@
               "type": "int64"
             },
             "base_url": {
-              "type": "string"
-            },
-            "url": {
               "type": "string"
             },
             "temperature": {
@@ -87,6 +74,9 @@
         },
         "dump_path": {
           "type": "string"
+        },
+        "sentence_spacing": {
+          "type": "bool"
         }
       }
     }

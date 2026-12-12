@@ -27,7 +27,7 @@ from ten_ai_base.tts2 import AsyncTTS2BaseExtension, RequestState
 from ten_runtime import AsyncTenEnv
 
 from .config import DEFAULT_SAMPLE_RATE, KalpaTTSConfig
-from .kalpa_tts import OVERLOADED, KalpaTTSClient, KalpaTTSError
+from .kalpa_tts import KalpaTTSClient, KalpaTTSError
 from .spacing import SentenceSpacing
 
 # Kalpa's limit on the text of one utterance. A longer request continues in a
@@ -36,14 +36,12 @@ MAX_UTTERANCE_CHARS = 8000
 # Utterances in one request. Kalpa queues at most 20 behind the one it is
 # speaking, so a request that needs more is refused.
 MAX_UTTERANCES = 20
-# Times one request is sent again after its connection dropped, or Kalpa
-# refused it as overloaded, before any of its audio arrived.
-MAX_REPLAYS = 2
 # Failed and interrupted requests remembered, to drop input that arrives late.
 MAX_ENDED_REQUESTS = 64
 # How long Kalpa may send nothing for an utterance it was asked to speak. A
 # response that never ends would otherwise hold up every later request.
 RESPONSE_TIMEOUT_S = 30.0
+INPUT_TIMEOUT_S = 30.0
 
 ERROR = TTSAudioEndReason.ERROR
 INTERRUPTED = TTSAudioEndReason.INTERRUPTED
@@ -65,24 +63,16 @@ class _Request:
     """One TEN request: the text sent for it and the audio received."""
 
     request_id: str
-    # Every message of the request, `(text, flush)`, in order: kept so the
-    # request can be sent again on a new connection. `sent` of them went out
-    # on the current connection and `counted` were reported as usage.
-    ops: list[tuple[str, bool]] = field(default_factory=list)
-    sent: int = 0
-    counted: int = 0
     # Characters in the utterance that is still open.
     open_chars: int = 0
     spacing: SentenceSpacing = field(default_factory=SentenceSpacing)
-    # Utterances ended, how many of those ends the current connection has
-    # had, and how many utterances Kalpa has finished speaking.
+    # Utterances flushed and utterances Kalpa has finished speaking.
     flushes: int = 0
-    flushes_sent: int = 0
     done: int = 0
-    # Runs out when Kalpa owes audio and sends nothing.
+    # Runs out if input or a response stalls.
     deadline: asyncio.TimerHandle | None = None
     input_ended: bool = False
-    replays: int = 0
+    sending: bool = False
     # Monotonic times of the first text sent, of the first audio received
     # and of `tts_audio_start`.
     send_started_at: float | None = None
@@ -93,7 +83,6 @@ class _Request:
     carry: bytes = b""
     # Set once the request has ended. Only `end_task` emits for it afterwards.
     closed: bool = False
-    end_reason: TTSAudioEndReason | None = None
     end_task: asyncio.Task | None = None
 
 
@@ -102,22 +91,19 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
 
     Each `tts_text_input` is forwarded as it arrives. A request is one Kalpa
     utterance, which Kalpa starts speaking at its first complete sentences;
-    `text_input_end` ends it. A flush drops the connection and opens a new
-    one, so neither text nor audio of the interrupted request can reach the
-    next one.
+    `text_input_end` ends it. A flush abandons that turn before the
+    next one can use the session.
     """
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.config: KalpaTTSConfig | None = None
         self.client: KalpaTTSClient | None = None
+        self._client_tasks: set[asyncio.Task] = set()
         self._request: _Request | None = None
         # Requests that failed or were interrupted, by id, oldest first.
-        self._ended: dict[str, _Request] = {}
+        self._ended: dict[str, TTSAudioEndReason] = {}
         self._recorders: dict[str, PCMWriter] = {}
-        # One sender at a time keeps a request's messages in order when a
-        # reconnect sends them again while new input is arriving.
-        self._send_lock = asyncio.Lock()
         # The task emitting the last events of the request that ended last.
         self._ending: asyncio.Task | None = None
         self._init_error: str | None = None
@@ -176,6 +162,8 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
             # A request that was already ending gets its last events before
             # the base class forgets it, not after.
             await asyncio.shield(self._ending)
+        # Replaced sessions may still be completing their close handshake.
+        await asyncio.gather(*self._client_tasks, return_exceptions=True)
         for request_id in list(self._recorders):
             await self._close_recorder(request_id)
         await super().on_stop(ten_env)
@@ -187,7 +175,7 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         if self.config is None:
             return {}
         return {
-            "url": self.config.safe_url,
+            "url": self.config.websocket_url,
             "model": self.config.model,
             "voice_id": self.config.voice_id,
         }
@@ -197,7 +185,9 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
 
     def _start_client(self) -> None:
         self.client = KalpaTTSClient(self.config, self.ten_env, self)
-        self.client.start()
+        task = self.client.start()
+        self._client_tasks.add(task)
+        task.add_done_callback(self._client_tasks.discard)
 
     # ── Input ──────────────────────────────────────────────────────
 
@@ -233,7 +223,7 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
                 if t.text_input_end:
                     # Its text is over, so the id can name a new request.
                     del self._ended[request_id]
-                await self.finish_request(request_id, reason=ended.end_reason)
+                await self.finish_request(request_id, reason=ended)
                 return
 
             request = self._request
@@ -265,21 +255,9 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
                 client.stop()
                 self._start_client()
 
-            try:
-                self._journal(request, t.text or "", t.text_input_end)
-            except KalpaTTSError as error:
-                await self._fail_request(request, error)
-                return
-            if request.open_chars and t.text_input_end:
-                self._journal_flush(request)
-            elif request.open_chars:
-                # Text that follows `text_input_end` under the same id,
-                # while the request is still open, is an agent's next
-                # message of the turn: the request stays open until that
-                # text ends as well.
-                request.input_ended = False
-            await self._drain(request)
-            await self._complete_if_done(request)
+            await self._send_input(request, t.text or "", t.text_input_end)
+        except KalpaTTSError as error:
+            await self._fail_request(request, error)
         except Exception:
             self.ten_env.log_error(
                 f"request_tts failed for {request_id}: "
@@ -323,9 +301,8 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
             )
         request = _Request(request_id)
         self._request = request
-        # An agent may speak again under an id that has ended. The base class
-        # keeps that id as completed, no longer as the one in progress, and
-        # a flush skips such a request, so the id is made active again.
+        # ten_ai_base 0.7.65 keeps a reused id COMPLETED. Make it active
+        # again so a flush can interrupt the new request.
         if self.request_states.get(request_id) in (
             None,
             RequestState.COMPLETED,
@@ -341,84 +318,63 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
             )
         return request
 
-    def _journal(self, request: _Request, text: str, last: bool) -> None:
-        # Kalpa appends each message to the utterance, so the text is sent
-        # as it was written, except that the space after a sentence moves
-        # from the front of the next piece to the end of this one (see
-        # `spacing.py`). Whitespace before the first word would open an
-        # utterance with nothing to say.
-        text = request.spacing.apply(text, last)
-        if not text or (not request.open_chars and not text.strip()):
+    async def _send_input(
+        self, request: _Request, text: str, last: bool
+    ) -> None:
+        if self.config.sentence_spacing:
+            text = request.spacing.apply(text, last)
+        if not request.open_chars and not text.strip():
+            self._watch(request)
+            await self._complete_if_done(request)
             return
-        for piece in _split(text, MAX_UTTERANCE_CHARS):
-            if request.open_chars + len(piece) > MAX_UTTERANCE_CHARS:
-                # `flushes` utterances have ended and one is open. The
-                # piece would start one more.
-                if request.flushes + 2 > MAX_UTTERANCES:
-                    limit = MAX_UTTERANCES * MAX_UTTERANCE_CHARS
-                    raise KalpaTTSError(
-                        "request_too_long",
-                        f"A request may hold at most {limit:,} characters",
-                    )
-                self._journal_flush(request)
-            request.ops.append((piece, False))
-            request.open_chars += len(piece)
 
-    @staticmethod
-    def _journal_flush(request: _Request) -> None:
-        request.ops.append(("", True))
+        # A previous utterance may finish while we send the next piece.
+        request.sending = True
+        self._watch(request)
+        client = self.client
+        if not await client.wait_ready() or request.closed:
+            # The client that stopped or gave up owns the terminal event.
+            return
+
+        pieces = _split(text, MAX_UTTERANCE_CHARS)
+        overflow = request.open_chars + len(pieces[0]) > MAX_UTTERANCE_CHARS
+        if request.flushes + len(pieces) + overflow > MAX_UTTERANCES:
+            raise KalpaTTSError(
+                "request_too_long", "Too many utterances in one request"
+            )
+        request.input_ended = last
+        for piece in pieces:
+            if request.closed:
+                return
+            if request.open_chars + len(piece) > MAX_UTTERANCE_CHARS:
+                await self._flush_utterance(request)
+                if request.closed:
+                    return
+            if piece:
+                if request.send_started_at is None:
+                    # Audio can arrive before a slow send returns.
+                    request.send_started_at = time.monotonic()
+                await client.send_text(piece)
+                if request.closed:
+                    return
+                request.open_chars += len(piece)
+                if piece.strip():
+                    self.metrics_add_output_characters(len(piece))
+                    await self.send_tts_request_metrics(
+                        request_id=request.request_id, request_text=piece
+                    )
+        if last and not request.closed:
+            await self._flush_utterance(request)
+        request.sending = False
+        self._watch(request)
+        await self._complete_if_done(request)
+
+    async def _flush_utterance(self, request: _Request) -> None:
+        await self.client.send_text("", flush=True)
         request.flushes += 1
         request.open_chars = 0
 
-    async def _drain(self, request: _Request) -> None:
-        """Send the request's messages that the connection has not had yet."""
-        async with self._send_lock:
-            while not request.closed and request.sent < len(request.ops):
-                client = self.client
-                if client is None or not await client.wait_ready():
-                    # The client gave up or was stopped; whoever caused that
-                    # ends the request.
-                    return
-                if request.closed or request.sent >= len(request.ops):
-                    return
-                text, flush = request.ops[request.sent]
-                replays = request.replays
-                if text.strip() and request.send_started_at is None:
-                    # The start of TTFB. It is set before the send, which
-                    # can still be waiting on a slow socket when the audio
-                    # it asked for arrives.
-                    request.send_started_at = time.monotonic()
-                try:
-                    await client.send_text(text, flush)
-                except KalpaTTSError:
-                    # The connection dropped. The client reports it, and the
-                    # request is sent again or failed there.
-                    return
-                if request.closed:
-                    return
-                if request.replays != replays:
-                    # The connection dropped while this was being sent, and
-                    # the request starts over on the next one.
-                    continue
-                request.sent += 1
-                if flush:
-                    request.flushes_sent += 1
-                    self._watch(request)
-                if request.sent > request.counted:
-                    # A request that is sent again is counted once.
-                    request.counted = request.sent
-                    if text.strip():
-                        self.metrics_add_output_characters(len(text))
-                        await self.send_tts_request_metrics(
-                            request_id=request.request_id, request_text=text
-                        )
-
     # ── Events from the client ─────────────────────────────────────
-
-    async def on_session_ready(self) -> None:
-        request = self._request
-        if request is not None and not request.closed:
-            await self._drain(request)
 
     async def on_audio(self, pcm: bytes, received_at: float) -> None:
         request = self._request
@@ -485,52 +441,21 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         self, error: KalpaTTSError, will_retry: bool
     ) -> None:
         request = self._request
-        active = request is not None and not request.closed
-        if not will_retry:
-            # The key, the account, the voice or the model has to change
-            # before a permanent failure can go away. Connections that kept
-            # failing for another reason are tried again at the next
-            # request, so giving up on them is not fatal.
-            module_error = self._module_error(error, fatal=error.permanent)
-            if active:
+        module_error = self._module_error(error, fatal=error.permanent)
+        if request is not None and not request.closed:
+            # A request still waiting for its first connection has sent
+            # nothing. A dropped session that took text must never replay it.
+            if not will_retry or request.send_started_at is not None:
                 await self._end_request(request, ERROR, module_error)
-            else:
-                await self.send_tts_error(request_id="", error=module_error)
-            return
-        if not active:
-            # An idle connection that drops is replaced without an error.
-            return
-        module_error = self._module_error(error, fatal=False)
-        if (
-            request.audio_started_at is not None
-            # An `overloaded` refusal names the utterance, but nothing of it
-            # was generated. Any other failure of an utterance would repeat.
-            or (
-                error.response_id is not None and error.error_type != OVERLOADED
-            )
-            or request.replays >= MAX_REPLAYS
-        ):
-            await self._end_request(request, ERROR, module_error)
-            return
-        # Nothing was heard yet: keep the request and send its text again
-        # once the new session is ready.
-        request.replays += 1
-        request.sent = request.flushes_sent = request.done = 0
-        request.send_started_at = request.first_audio_at = None
-        request.carry = b""
-        self._watch(request)
-        await self.send_tts_error(
-            request_id=request.request_id, error=module_error
-        )
+        elif not will_retry:
+            await self.send_tts_error(request_id="", error=module_error)
 
     # ── Ending a request ───────────────────────────────────────────
 
     async def cancel_tts(self) -> None:
         request = self._request
         if request is not None:
-            # A new session, so text Kalpa has not spoken and audio not yet
-            # read are gone before the next request.
-            await self._end_request(request, INTERRUPTED, replace_client=True)
+            await self._end_request(request, INTERRUPTED)
         elif self._ending is not None and not self._ending.done():
             # The request was already ending. Its last events go out before
             # the base class reports the flush as done.
@@ -540,7 +465,7 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         if (
             request.input_ended
             and not request.closed
-            and request.sent == len(request.ops)
+            and not request.sending
             and request.done >= request.flushes
         ):
             await self._end_request(request, REQUEST_END)
@@ -561,31 +486,34 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         )
 
     def _watch(self, request: _Request) -> None:
-        """Restart the deadline, or drop it when Kalpa owes no audio.
-
-        Kalpa owes audio from the end of an utterance to its `responseDone`.
-        Before that it may be waiting for the rest of a sentence.
-        """
+        """Limit silence after a flush and unfinished input blocking the queue."""
         if request.deadline is not None:
             request.deadline.cancel()
             request.deadline = None
-        if not request.closed and request.done < request.flushes_sent:
-            request.deadline = asyncio.get_running_loop().call_later(
-                RESPONSE_TIMEOUT_S, self._on_response_timeout, request
-            )
+        if request.closed or request.sending:
+            return
+        if request.done < request.flushes:
+            timeout, kind = RESPONSE_TIMEOUT_S, "response_timeout"
+        elif not request.input_ended:
+            timeout, kind = INPUT_TIMEOUT_S, "input_timeout"
+        else:
+            return
+        request.deadline = asyncio.get_running_loop().call_later(
+            timeout, self._on_timeout, request, kind
+        )
 
-    def _on_response_timeout(self, request: _Request) -> None:
+    def _on_timeout(self, request: _Request, kind: str) -> None:
         if request.closed:
             return
         error = KalpaTTSError(
-            "response_timeout",
-            f"Kalpa sent nothing for {RESPONSE_TIMEOUT_S:g} seconds",
+            kind,
+            "Timed out waiting for "
+            + ("Kalpa" if kind == "response_timeout" else "text_input_end"),
         )
         self.ten_env.log_error(
             f"vendor_error: {error.error_type}: {error.message}",
             category=LOG_CATEGORY_VENDOR,
         )
-        # The request is not sent again: the listener has already waited.
         self._close_request(
             request, ERROR, self._module_error(error, fatal=False), True
         )
@@ -616,7 +544,6 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         """
         if request.end_task is None:
             request.closed = True
-            request.end_reason = reason
             self._watch(request)
             if self._request is request:
                 self._request = None
@@ -635,7 +562,7 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
                 # again under the same id.
                 if len(self._ended) >= MAX_ENDED_REQUESTS:
                     self._ended.pop(next(iter(self._ended)))
-                self._ended[request.request_id] = request
+                self._ended[request.request_id] = reason
         return request.end_task
 
     async def _emit_end(
@@ -654,6 +581,14 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         request_id = request.request_id
         if self._stopped:
             return
+        # Until the server acknowledges cancellation, discard late events
+        # and keep the socket unavailable to the next request.
+        if reason == INTERRUPTED and self.client is not None:
+            client = self.client
+            if not await client.cancel() and self.client is client:
+                client.stop()
+                self.client = None
+                client_stopped = True
         if client_stopped:
             message = "flush" if reason == INTERRUPTED else "request failed"
             await self._attempt(self.on_disconnected(code=0, message=message))
@@ -689,7 +624,7 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
                     reason=reason,
                 )
             )
-        if audio_ended or request.counted:
+        if audio_ended or request.send_started_at is not None:
             # Reported here, text that went to Kalpa for a request without
             # audio is not added to the usage of the next request.
             await self._attempt(self.send_usage_metrics(request_id))

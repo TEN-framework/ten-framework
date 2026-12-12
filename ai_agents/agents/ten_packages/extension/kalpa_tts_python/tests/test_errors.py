@@ -70,11 +70,9 @@ def test_what_no_retry_can_fix_is_fatal_and_not_retried(
         # Kalpa takes the text and sends nothing, or stops part-way.
         ({"holds": [0]}, ["response_timeout"], None, b""),
         ({"holds": [1]}, ["response_timeout"], ERROR, FIRST),
-        # Nothing of r1 was heard, so it is sent again and completes.
-        ({"drop_on_text": 1}, ["connection_closed"], OK, AUDIO),
-        ({"responses": ["overload"]}, ["overloaded"], OK, AUDIO),
-        # Sent three times in all, then failed.
-        ({"responses": ["overload"] * 3}, ["overloaded"] * 3, None, b""),
+        ({"drop_on_text": 1}, ["connection_closed"], None, b""),
+        ({"responses": ["overload"]}, ["overloaded"], None, b""),
+        ({"responses": ["echo"]}, ["invalid_request"], None, b""),
         # Frames that are not Kalpa messages are ignored.
         ({"responses": ["noise"]}, [], OK, AUDIO),
     ],
@@ -102,18 +100,15 @@ def test_a_request_in_trouble_ends_once_and_the_next_one_completes(
     assert bytes(rec.audio) == heard + AUDIO
     # r2 ran on a session that holds nothing of a request that failed.
     assert server.sessions[-1]["utterances"] == texts[end != OK :]
-    if "overloaded" in error_types:
-        # Kalpa was at capacity: each new connection waits about a second.
-        opened = [session["opened_at"] for session in server.sessions]
-        assert all(b - a >= 1.0 for a, b in zip(opened, opened[1:]))
+    assert texts[0] not in repr(rec.of("error"))
 
 
 @pytest.mark.parametrize(
-    "how, error_type, sent_again",
-    [("overload", "overloaded", 1), ("error_early", "inference_error", 0)],
+    "how, error_type",
+    [("overload", "overloaded"), ("error_early", "inference_error")],
 )
 def test_a_failure_before_the_flush_ends_the_connection(
-    server, config, how, error_type, sent_again
+    server, config, how, error_type
 ):
     server.responses = [how]
     first = "This sentence is long enough to start speaking before the flush."
@@ -124,14 +119,29 @@ def test_a_failure_before_the_flush_ends_the_connection(
         await rec.say("r2", "The next request.")
 
     rec = run(config, script, "r2")
-    # Kalpa ended the first connection at the failure. Refused as
-    # overloaded, nothing was generated, so r1 was sent again in full on a
-    # new connection. A generation that failed is not tried again.
     assert rec.errors() == [("r1", NON_FATAL, error_type)]
-    assert rec.ends() == [("r1", OK)] * sent_again + [("r2", OK)]
-    said = [first + " And a little more."] * sent_again + ["The next request."]
-    assert [session["utterances"] for session in server.sessions] == [[], said]
-    assert bytes(rec.audio) == AUDIO * len(said)
+    assert rec.ends() == [("r2", OK)]
+    assert [session["utterances"] for session in server.sessions] == [
+        [],
+        ["The next request."],
+    ]
+    assert bytes(rec.audio) == AUDIO
+
+
+def test_missing_text_input_end_releases_the_next_request(
+    server, config, running, monkeypatch
+):
+    monkeypatch.setattr(running.extension, "INPUT_TIMEOUT_S", 0.2)
+
+    async def script(rec):
+        await rec.say("r1", "An unfinished sentence", end=False)
+        await rec.say("r2", "The next request.")
+
+    rec = run(config, script, "r2")
+    assert rec.errors() == [("r1", NON_FATAL, "input_timeout")]
+    assert rec.ends() == [("r2", OK)]
+    assert server.utterances == ["The next request."]
+    assert bytes(rec.audio) == AUDIO
 
 
 def test_a_request_longer_than_kalpa_can_queue_is_refused(
@@ -250,11 +260,13 @@ def test_failed_connections_are_counted_in_a_row(server, config, quick):
         await rec.say("r1", "On the fifth connection.")
         await rec.until(lambda: rec.ended("r1"))
         server.drop_on_text, server.fail_sessions = 1, 1
-        await rec.say("r2", "Sent again twice.")
+        await rec.say("r2", "This connection drops.")
+        await rec.say("r3", "A fresh request.")
 
-    rec = run(config, script, "r2")
-    assert rec.errors() == [("r2", NON_FATAL, "connection_closed")] * 2
-    assert rec.ends() == [("r1", OK), ("r2", OK)]
+    rec = run(config, script, "r3")
+    assert rec.errors() == [("r2", NON_FATAL, "connection_closed")]
+    assert rec.ends() == [("r1", OK), ("r3", OK)]
+    assert bytes(rec.audio) == AUDIO * 2
     assert len(server.sessions) == 7
 
 
@@ -276,9 +288,9 @@ def test_a_connection_that_fails_in_another_way_is_a_failed_connection(
             # The client has given up, and said so, before r1 arrives.
             await rec.until(rec.errors)
         await rec.say("r1", "Never gets through.")
-        await rec.until(lambda: rec.errors().count(error) == 3)
+        await rec.until(lambda: error in rec.errors())
 
     rec = run(config, script)
-    # r1 was sent again twice and then failed, instead of waiting for ever.
+    assert rec.errors().count(error) == 1
     assert set(rec.errors()) <= {error, ("", NON_FATAL, "connection_error")}
     assert not rec.audio and not rec.ends()
