@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "spatius_avatar_python",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "dependencies": [
     {
       "type": "system",
@@ -36,6 +36,7 @@
         "channel": {
           "type": "string"
         },
+        "spectrum_controls": {"type": "bool"},
         "agora_uid": {
           "type": "string"
         },
@@ -61,6 +62,9 @@
               "type": "string"
             },
             "spatius_avatar_id": {
+              "type": "string"
+            },
+            "model": {
               "type": "string"
             },
             "agora_uid": {
@@ -100,11 +104,18 @@
       }
     ],
     "cmd_in": [
+      {"name": "prepare_reply"},
+      {"name": "start_of_sentence"},
+      {"name": "end_of_sentence"},
+      {"name": "set_reply_expression"},
+      {"name": "tool_call"},
       {
         "name": "flush"
       }
     ],
+    "cmd_out": [{"name": "tool_register"}],
     "data_in": [
+      {"name": "tts_audio_end"},
       {
         "name": "finalize"
       }
