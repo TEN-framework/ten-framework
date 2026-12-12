@@ -11,6 +11,7 @@
         "spatius_api_key": "${env:SPATIUS_API_KEY|}",
         "spatius_app_id": "${env:SPATIUS_APP_ID|}",
         "spatius_avatar_id": "",
+        "model": "prism",
         "agora_uid": "",
         "agora_token": "",
         "agora_appid": "${env:AGORA_APP_ID|}",
