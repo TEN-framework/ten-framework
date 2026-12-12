@@ -1,0 +1,19 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "finalize_timeout_ms": 2000,
+  "params": {
+    "api_key": "${env:SPERO_API_KEY|}",
+    "base_url": "wss://api.spero.audio/v1/audio/stream",
+    "model": "odesa-1-pro",
+    "language": "en",
+    "smart_format": true,
+    "transcription_mode": "verbatim",
+    "vad_silence_ms": 600,
+    "partial_ms": 320,
+    "vad_rms": 0.012,
+    "max_turn_s": 16.0,
+    "sample_rate": 16000,
+    "zero_data_retention": false
+  }
+}

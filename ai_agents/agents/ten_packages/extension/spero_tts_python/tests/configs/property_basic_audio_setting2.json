@@ -1,0 +1,12 @@
+{
+  "dump": true,
+  "dump_path": "./tests/keep_dump_output/",
+  "params": {
+    "api_key": "${env:SPERO_API_KEY|}",
+    "base_url": "https://api.spero.audio/v1",
+    "model": "spero-v1",
+    "voice": "spero-m1",
+    "response_format": "pcm",
+    "stream": true
+  }
+}
