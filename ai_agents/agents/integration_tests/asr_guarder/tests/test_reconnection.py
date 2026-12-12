@@ -145,6 +145,11 @@ class AsrReconnectionTester(AsyncExtensionTester):
             # Timeout protection
             if elapsed_time >= TEST_TIMEOUT_SECONDS:
                 ten_env.log_warn("Test timeout reached")
+                # Always terminate the extension tester when the timeout
+                # guard fires.  Breaking out of the sender loop alone leaves
+                # AsyncExtensionTester.run() waiting indefinitely while the
+                # extension keeps retrying the failed connection.
+                ten_env.stop_test()
                 break
 
     async def audio_sender(self, ten_env: AsyncTenEnvTester) -> None:

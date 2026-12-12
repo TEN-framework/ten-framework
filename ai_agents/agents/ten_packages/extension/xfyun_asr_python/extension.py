@@ -5,6 +5,8 @@ from typing import Dict, Any
 from typing_extensions import override
 from .const import (
     DUMP_FILE_NAME,
+    FATAL_HANDSHAKE_STATUS_CODES,
+    FATAL_VENDOR_ERROR_CODES,
     MODULE_NAME_ASR,
 )
 from ten_ai_base.asr import (
@@ -52,6 +54,8 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
 
         # Reconnection manager
         self.reconnect_manager: ReconnectManager = None  # type: ignore
+        # Set after an error that reconnecting cannot fix; stops all retries.
+        self._fatal_error: bool = False
 
     @override
     async def on_deinit(self, ten_env: AsyncTenEnv) -> None:
@@ -102,6 +106,8 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
     async def start_connection(self) -> None:
         """Start ASR connection"""
         assert self.config is not None
+        if self._fatal_error:
+            return
         self.ten_env.log_info("Starting Xfyun ASR connection")
 
         try:
@@ -166,7 +172,7 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
                 self.ten_env.log_info(
                     "Xfyun ASR connection started successfully"
                 )
-            else:
+            elif not self._fatal_error:
                 error_msg = "Failed to start Xfyun ASR connection"
                 self.ten_env.log_error(error_msg)
                 await self.send_asr_error(
@@ -251,6 +257,8 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
 
     async def _handle_reconnect(self):
         """Handle reconnection"""
+        if self._fatal_error:
+            return
         # Check if retry is still possible
         if not self.reconnect_manager.can_retry():
             self.ten_env.log_warn("No more reconnection attempts allowed")
@@ -547,11 +555,22 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
             category=LOG_CATEGORY_VENDOR,
         )
 
+        fatal = (
+            error_code in FATAL_HANDSHAKE_STATUS_CODES
+            or error_code in FATAL_VENDOR_ERROR_CODES
+        )
+        if fatal:
+            self._fatal_error = True
+
         # Send error information
         await self.send_asr_error(
             ModuleError(
                 module=MODULE_NAME_ASR,
-                code=ModuleErrorCode.NON_FATAL_ERROR.value,
+                code=(
+                    ModuleErrorCode.FATAL_ERROR.value
+                    if fatal
+                    else ModuleErrorCode.NON_FATAL_ERROR.value
+                ),
                 message=error_msg,
             ),
             ModuleErrorVendorInfo(
@@ -572,7 +591,7 @@ class XfyunASRExtension(AsyncASRBaseExtension, XfyunWSRecognitionCallback):
         # Clear WPGS status variables
         self.wpgs_buffer.clear()
 
-        if not self.stopped:
+        if not self.stopped and not self._fatal_error:
             self.ten_env.log_warn(
                 "Xfyun ASR connection closed unexpectedly. Reconnecting..."
             )

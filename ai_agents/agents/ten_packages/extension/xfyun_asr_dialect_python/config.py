@@ -14,6 +14,9 @@ class XfyunDialectASRConfig(BaseModel):
     host: str = "office-api-ast-dx.iflyaisol.com"
 
     lang: str = "autodialect"  # Languages to recognize when lang is autominor
+    recognized_language: str = (
+        ""  # Target languages, only valid when lang is autominor*
+    )
     audio_encode: str = "pcm"  # Audio encoding format
     samplerate: int = 16000  # Sample rate
     codec: str = "pcm"
@@ -26,6 +29,7 @@ class XfyunDialectASRConfig(BaseModel):
     # Legacy parameters for compatibility
     finalize_mode: str = "disconnect"  # "disconnect" or "mute_pkg"
     mute_pkg_duration_ms: int = 1000
+    reconnect_max_delay: float = Field(default=8.0, ge=0)
     dump: bool = False
     dump_path: str = "/tmp"
 

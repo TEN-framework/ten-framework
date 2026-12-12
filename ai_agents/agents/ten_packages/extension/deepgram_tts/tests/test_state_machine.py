@@ -308,6 +308,9 @@ class AuthErrorTester(ExtensionTester):
             self.error_count += 1
         elif name == "tts_audio_end":
             self.audio_end_count += 1
+
+        # Request finalization can send the error after the audio end.
+        if self.error_count and self.audio_end_count:
             ten_env.stop_test()
 
 
@@ -336,12 +339,15 @@ def test_auth_error_single_emission(MockClient):
     MockClient.return_value = mock
 
     tester = AuthErrorTester()
+    tester.set_timeout(5 * 1000 * 1000)
     tester.set_test_mode_single("deepgram_tts", json.dumps(MOCK_CONFIG))
-    tester.run()
+    result = tester.run()
 
     assert tester.error_count == 1, (
         f"Expected exactly 1 error event, got " f"{tester.error_count}"
     )
+    assert tester.audio_end_count == 1
+    assert result is None
 
 
 # ================ test non-final error contract ================

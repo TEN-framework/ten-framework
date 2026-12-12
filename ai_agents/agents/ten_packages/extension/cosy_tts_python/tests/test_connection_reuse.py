@@ -957,6 +957,41 @@ async def test_quota_failure_is_reported_as_fatal_vendor_error(
     property_json_str=PROPERTY_JSON,
     timeout=2.0,
 )
+async def test_unpurchased_model_is_reported_as_fatal_vendor_error(
+    ctx: TenTestContext,
+    dashscope_server: FakeDashScopeServer,
+) -> None:
+    dashscope_server.fail_next_task = True
+    dashscope_server.fail_error_code = "AccessDenied.Unpurchased"
+    dashscope_server.fail_error_message = "model service is not activated"
+    request = TTSTextInput(
+        request_id="unpurchased-error",
+        text="unpurchased error",
+        text_input_end=True,
+    )
+    data = Data.create("tts_text_input")
+    data.set_property_from_json("", request.model_dump_json())
+    await ctx.send_data(data)
+
+    await ctx.expect_audio_frame(timeout=0.5)
+    end = await ctx.expect_data("tts_audio_end", timeout=0.5)
+    payload, error = end.get_property_to_json("")
+    assert error is None
+    assert json.loads(payload)["reason"] == 3
+
+    error_data = await ctx.expect_data("error", timeout=0.5)
+    payload, error = error_data.get_property_to_json("")
+    assert error is None
+    error_payload = json.loads(payload)
+    assert error_payload["code"] == -1000
+    assert error_payload["vendor_info"]["code"] == "AccessDenied.Unpurchased"
+
+
+@ten_test(
+    "cosy_tts_python",
+    property_json_str=PROPERTY_JSON,
+    timeout=2.0,
+)
 async def test_socket_close_without_task_finished_reports_error(
     ctx: TenTestContext,
     dashscope_server: FakeDashScopeServer,
