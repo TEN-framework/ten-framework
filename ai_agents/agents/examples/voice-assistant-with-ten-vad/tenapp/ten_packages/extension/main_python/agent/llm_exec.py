@@ -59,9 +59,10 @@ class LLMExec:
         self.contexts: list[LLMMessage] = []
         self.current_request_id: Optional[str] = None
         self.current_text = None
+        self.turn_id = 0
 
-    async def queue_input(self, item: str) -> None:
-        await self.input_queue.put(item)
+    async def queue_input(self, item: str, turn_id: int) -> None:
+        await self.input_queue.put((item, turn_id))
 
     async def flush(self) -> None:
         """
@@ -104,7 +105,7 @@ class LLMExec:
         """
         while not self.stopped:
             try:
-                text = await self.input_queue.get()
+                text, self.turn_id = await self.input_queue.get()
                 new_message = LLMMessageContent(role="user", content=text)
                 self.current_task = self.loop.create_task(
                     self._send_to_llm(self.ten_env, new_message)
@@ -220,6 +221,11 @@ class LLMExec:
                     {
                         "name": llm_output.name,
                         "arguments": llm_output.arguments,
+                        **(
+                            {"turn_id": self.turn_id}
+                            if llm_output.name == "set_reply_expression"
+                            else {}
+                        ),
                     },
                 )
 
