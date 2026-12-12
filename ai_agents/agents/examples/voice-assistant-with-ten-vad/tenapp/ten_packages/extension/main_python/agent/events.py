@@ -74,6 +74,7 @@ class LLMResponseEvent(AgentEventBase):
     delta: str
     text: str
     is_final: bool
+    turn_id: int
 
 
 # ==== Unified Event Union ====

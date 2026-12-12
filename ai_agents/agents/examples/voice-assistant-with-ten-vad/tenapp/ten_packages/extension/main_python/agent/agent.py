@@ -161,7 +161,12 @@ class Agent:
         self, ten_env: AsyncTenEnv, delta: str, text: str, is_final: bool
     ):
         await self._emit_llm(
-            LLMResponseEvent(delta=delta, text=text, is_final=is_final)
+            LLMResponseEvent(
+                delta=delta,
+                text=text,
+                is_final=is_final,
+                turn_id=self.llm_exec.turn_id,
+            )
         )
 
     async def _on_llm_reasoning_response(
@@ -172,7 +177,11 @@ class Agent:
         """
         await self._emit_llm(
             LLMResponseEvent(
-                delta=delta, text=text, is_final=is_final, type="reasoning"
+                delta=delta,
+                text=text,
+                is_final=is_final,
+                type="reasoning",
+                turn_id=self.llm_exec.turn_id,
             )
         )
 
@@ -184,12 +193,12 @@ class Agent:
         """
         await self.llm_exec.register_tool(tool, source)
 
-    async def queue_llm_input(self, text: str):
+    async def queue_llm_input(self, text: str, turn_id: int):
         """
         Queue a new message to the LLM context.
         This method sends the text input to the LLM for processing.
         """
-        await self.llm_exec.queue_input(text)
+        await self.llm_exec.queue_input(text, turn_id)
 
     async def flush_llm(self):
         """

@@ -4,14 +4,24 @@
 # See the LICENSE file for more information.
 #
 import asyncio
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import time
 from typing import TypedDict
 
 from agora_token_builder import RtcTokenBuilder
-from ten_runtime import AsyncTenEnv
+from ten_runtime import (
+    AsyncTenEnv,
+    AudioFrame,
+    Cmd,
+    CmdResult,
+    Data,
+    StatusCode,
+)
 from ten_ai_base.config import BaseConfig
+from ten_ai_base.const import CMD_PROPERTY_RESULT
+from ten_ai_base.message import TTSAudioEndReason
 from ten_ai_base.utils import encrypt
 from spatius import (
     AgoraEgressConfig,
@@ -23,6 +33,7 @@ from spatius import (
 )
 
 from .avatar_base import AsyncAvatarBaseExtension
+from .spectrum_turns import SpectrumTurns
 
 DEFAULT_AUDIO_FORMAT = AudioFormat.OGG_OPUS.value
 SUPPORTED_OPUS_SAMPLE_RATES = {8000, 12000, 16000, 24000, 48000}
@@ -54,6 +65,7 @@ class SpatiusConfig(BaseConfig):
     spatius_app_id: str = ""
     spatius_avatar_id: str = ""
     model: str = "prism"
+    spectrum_controls: bool = False
 
     agora_uid: str = ""
     agora_token: str = ""
@@ -152,6 +164,8 @@ class SpatiusConfig(BaseConfig):
 
         if self.model not in ("prism", "spectrum"):
             raise ValueError("params.model must be prism or spectrum")
+        if self.spectrum_controls and self.model != "spectrum":
+            raise ValueError("spectrum_controls requires params.model=spectrum")
 
         try:
             self.audio_format = AudioFormat(self.audio_format).value
@@ -222,6 +236,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         self.session = None
         self.ten_env: AsyncTenEnv | None = None
         self.connection_id = ""
+        self.turns: SpectrumTurns | None = None
         self.event_loop: asyncio.AbstractEventLoop | None = None
 
     def _on_frame_received(self, frame_data: bytes, is_last: bool) -> None:
@@ -384,6 +399,40 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         # Establish WebSocket connection
         connection_id = await self.session.start()
         self.connection_id = str(connection_id)
+        if self.config.spectrum_controls:
+            detail = await self.session.get_avatar_detail()
+            self.turns = SpectrumTurns(self.session, detail.available_emotions)
+            if self.turns.emotions:
+                tool = Cmd.create("tool_register")
+                tool.set_property_from_json(
+                    "tool",
+                    json.dumps(
+                        {
+                            "name": "set_reply_expression",
+                            "description": "Choose the avatar expression before speaking this reply. Omit for the default expression.",
+                            "parameters": [
+                                {
+                                    "name": "emotion",
+                                    "type": "string",
+                                    "required": True,
+                                    "description": "Choose one of: "
+                                    + json.dumps(
+                                        self.turns.emotions, ensure_ascii=False
+                                    ),
+                                }
+                            ],
+                        }
+                    ),
+                )
+                result, err = await ten_env.send_cmd(tool)
+                if (
+                    err
+                    or not result
+                    or result.get_status_code() != StatusCode.OK
+                ):
+                    ten_env.log_warn(
+                        "Spatius expression tool was not registered"
+                    )
         ten_env.log_info(
             f"[Spatius] Connected successfully (connection_id={connection_id})"
         )
@@ -396,6 +445,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
 
     async def disconnect_from_avatar(self, ten_env: AsyncTenEnv) -> None:
         """Disconnect from Spatius avatar service."""
+        self.turns = None
         if self.session:
             try:
                 await self.session.close()
@@ -406,6 +456,93 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 self.connection_id = ""
 
         ten_env.log_info("[Spatius] Disconnected")
+
+    async def on_cmd(self, ten_env: AsyncTenEnv, cmd: Cmd) -> None:
+        name = cmd.get_name()
+        if name not in (
+            "prepare_reply",
+            "start_of_sentence",
+            "end_of_sentence",
+            "tool_call",
+            "set_reply_expression",
+        ):
+            return await super().on_cmd(ten_env, cmd)
+        try:
+            turns = self.turns
+            if turns is None:
+                raise ValueError("Spectrum controls are not active")
+            async with turns.lock:
+                if name == "start_of_sentence":
+                    await turns.speech_start()
+                elif name == "end_of_sentence":
+                    await turns.speech_end()
+                else:
+                    turn, err = cmd.get_property_int("turn_id")
+                    if err:
+                        raise ValueError("Missing integer turn_id")
+                    if name == "prepare_reply":
+                        await turns.prepare(turn)
+                    else:
+                        if (
+                            name == "tool_call"
+                            and cmd.get_property_string("name")[0]
+                            != "set_reply_expression"
+                        ):
+                            raise ValueError("Unknown avatar tool")
+                        path = (
+                            "arguments.emotion"
+                            if name == "tool_call"
+                            else "emotion"
+                        )
+                        emotion, _ = cmd.get_property_string(path)
+                        turns.select(turn, emotion)
+            result = CmdResult.create(StatusCode.OK, cmd)
+            message = "Expression selected for this reply."
+        except Exception as exc:
+            message = str(exc)
+            ten_env.log_warn(f"Spatius {name}: {message}")
+            # A tool rejection is still an LLM result: let the model reply normally.
+            status = StatusCode.OK if name == "tool_call" else StatusCode.ERROR
+            result = CmdResult.create(status, cmd)
+            result.set_property_string("detail", message)
+        if name == "tool_call":
+            result.set_property_from_json(
+                CMD_PROPERTY_RESULT,
+                json.dumps({"type": "llmresult", "content": message}),
+            )
+        await ten_env.return_result(result)
+
+    async def accept_audio_frame(self, frame: AudioFrame, audio: bytes) -> None:
+        if self.config.spectrum_controls:
+            turn, err = frame.get_property_int("metadata.turn_id")
+            if err or self.turns is None:
+                return
+            async with self.turns.lock:
+                await self.turns.audio(turn, audio)
+        else:
+            await super().accept_audio_frame(frame, audio)
+
+    async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
+        if not self.turns:
+            return await super().on_data(ten_env, data)
+        if data.get_name() == "tts_audio_end":
+            turn, err = data.get_property_int("metadata.turn_id")
+            reason, _ = data.get_property_int("reason")
+            if not err:
+                async with self.turns.lock:
+                    if turn == self.turns.latest:
+                        try:
+                            await self.turns.finish(
+                                turn, reason == TTSAudioEndReason.REQUEST_END
+                            )
+                        except Exception as exc:
+                            await self._send_error(
+                                ten_env,
+                                f"Failed to end Spectrum reply: {exc}",
+                                code=-1,
+                            )
+                        finally:
+                            self._clear_request_context()
 
     async def send_audio_to_avatar(self, audio_data: bytes) -> None:
         """Send audio to Spatius"""
@@ -425,6 +562,12 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
 
     async def interrupt_avatar(self) -> None:
         """Interrupt current Spatius avatar processing."""
+        if self.turns:
+            async with self.turns.lock:
+                self.turns.open = False
+                self.turns.listening = False
+                await self.session.interrupt()
+            return
         if self.session:
             if self.ten_env:
                 self.ten_env.log_info("[Spatius] Interrupting avatar")
