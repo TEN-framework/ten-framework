@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = (
     Path(__file__).resolve().parents[3]
     / "ten_packages/extension/deepseek_llm2_python"
@@ -76,12 +75,26 @@ def chunk(*, content=None, reasoning_content=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("thinking", [False, True])
-async def test_mode_is_forwarded_and_reasoning_is_separate(thinking):
+@pytest.mark.parametrize(
+    "thinking, inline_tags",
+    [
+        pytest.param(False, False, id="disabled"),
+        pytest.param(True, False, id="reasoning-field"),
+        pytest.param(True, True, id="split-think-tags"),
+    ],
+)
+async def test_mode_is_forwarded_and_reasoning_is_separate(
+    thinking, inline_tags
+):
     logs = []
     captured = []
 
     async def stream():
+        if inline_tags:
+            yield chunk(content="<thi")
+            yield chunk(content="nk>private reasoning</thi")
+            yield chunk(content="nk>spoken answer")
+            return
         if thinking:
             yield chunk(reasoning_content="private reasoning")
         yield chunk(content="spoken answer", reasoning_content="")
@@ -148,6 +161,7 @@ async def test_mode_is_forwarded_and_reasoning_is_separate(thinking):
             "LLMResponseMessageDelta",
             "LLMResponseMessageDone",
         ]
+    assert events[-2].delta == "spoken answer"
     assert events[-1].content == "spoken answer"
     assert "secret-api-key" not in str(logs)
     assert "private reasoning" not in str(logs)
