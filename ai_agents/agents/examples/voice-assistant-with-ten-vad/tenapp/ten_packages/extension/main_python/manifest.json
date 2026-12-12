@@ -27,6 +27,7 @@
   "api": {
     "property": {
       "properties": {
+        "spectrum_avatar": {"type": "string"},
         "greeting": {
           "type": "string"
         }

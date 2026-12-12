@@ -143,6 +143,9 @@
     },
     {
       "path": "../../../ten_packages/extension/ten_vad_python"
+    },
+    {
+      "path": "../../../ten_packages/extension/spatius_avatar_python"
     }
   ],
   "scripts": {
