@@ -473,6 +473,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 raise ValueError("Spectrum controls are not active")
             async with turns.lock:
                 if name == "start_of_sentence":
+                    self._clear_request_context()
                     await turns.speech_start()
                 elif name == "end_of_sentence":
                     await turns.speech_end()
@@ -482,6 +483,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                         raise ValueError("Missing integer turn_id")
                     if name == "prepare_reply":
                         await turns.prepare(turn)
+                        self._clear_request_context()
                     else:
                         if (
                             name == "tool_call"
@@ -512,15 +514,25 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
             )
         await ten_env.return_result(result)
 
-    async def accept_audio_frame(self, frame: AudioFrame, audio: bytes) -> None:
-        if self.config.spectrum_controls:
-            turn, err = frame.get_property_int("metadata.turn_id")
-            if err or self.turns is None:
-                return
-            async with self.turns.lock:
-                await self.turns.audio(turn, audio)
+    async def on_audio_frame(
+        self, ten_env: AsyncTenEnv, frame: AudioFrame
+    ) -> None:
+        if not self.config or not self.config.spectrum_controls:
+            return await super().on_audio_frame(ten_env, frame)
+        turns = self.turns
+        turn, err = frame.get_property_int("metadata.turn_id")
+        if err or turns is None:
+            return
+        # Validate before the base class records metadata or reports errors.
+        async with turns.lock:
+            if turns.open and turn == turns.latest:
+                await super().on_audio_frame(ten_env, frame)
+
+    async def accept_audio(self, audio: bytes) -> None:
+        if self.turns:
+            await self.turns.audio(audio)
         else:
-            await super().accept_audio_frame(frame, audio)
+            await super().accept_audio(audio)
 
     async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
         if not self.turns:

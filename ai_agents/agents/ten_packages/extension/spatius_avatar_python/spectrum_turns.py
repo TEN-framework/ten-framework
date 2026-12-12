@@ -43,9 +43,7 @@ class SpectrumTurns:
             await self.session.user_speak_end()
             self.listening = False
 
-    async def audio(self, turn: int, audio: bytes) -> None:
-        if not self.open or self.latest != turn:
-            return
+    async def audio(self, audio: bytes) -> None:
         try:
             if not self.started:
                 await self.speech_end()

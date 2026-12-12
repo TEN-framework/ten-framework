@@ -469,14 +469,13 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
         # Queue audio data
         try:
             self._dump_audio(audio_data, "in")
-            await self.accept_audio_frame(audio_frame, bytes(audio_data))
+            await self.accept_audio(bytes(audio_data))
         except Exception as e:
             await self._send_error(
                 ten_env, f"Failed to accept audio: {e}", code=-1
             )
 
-    async def accept_audio_frame(self, frame: AudioFrame, audio: bytes) -> None:
-        del frame  # Unscoped sessions queue PCM without the TEN metadata.
+    async def accept_audio(self, audio: bytes) -> None:
         self._in_audio_queue.put_nowait(QueuedAudioFrame(audio=audio))
 
     async def _process_audio_loop(self, ten_env: AsyncTenEnv) -> None:

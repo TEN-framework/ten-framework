@@ -45,6 +45,7 @@ class MainControlExtension(AsyncExtension):
         self.sentence_fragment: str = ""
         self.turn_id: int = 0
         self.session_id: str = "0"
+        self._turn_lock = asyncio.Lock()
 
     def _current_metadata(self) -> dict:
         return {"session_id": self.session_id, "turn_id": self.turn_id}
@@ -71,9 +72,9 @@ class MainControlExtension(AsyncExtension):
         self._rtc_user_count += 1
         if self._rtc_user_count == 1 and self.config and self.config.greeting:
             if self.config.spectrum_avatar:
-                self.turn_id += 1
-                turn = self.turn_id
-                await self._avatar_cmd("prepare_reply", {"turn_id": turn})
+                turn = await self._prepare_spectrum_reply()
+                if turn != self.turn_id:
+                    return
             else:
                 turn = self.turn_id
             await self._send_to_tts(self.config.greeting, True, turn)
@@ -96,12 +97,23 @@ class MainControlExtension(AsyncExtension):
         if not event.text:
             return
         if event.final:
-            self.turn_id += 1
-            turn = self.turn_id
             if self.config.spectrum_avatar:
-                await self._avatar_cmd("prepare_reply", {"turn_id": turn})
-            await self.agent.queue_llm_input(event.text, turn)
+                turn = await self._prepare_spectrum_reply()
+            else:
+                self.turn_id += 1
+                turn = self.turn_id
+            if turn == self.turn_id:
+                await self.agent.queue_llm_input(event.text, turn)
         await self._send_transcript("user", event.text, event.final, stream_id)
+
+    async def _prepare_spectrum_reply(self) -> int:
+        self.turn_id += 1
+        turn = self.turn_id
+        self.sentence_fragment = ""
+        async with self._turn_lock:
+            if turn == self.turn_id:
+                await self._avatar_cmd("prepare_reply", {"turn_id": turn})
+        return turn
 
     @agent_event_handler(LLMResponseEvent)
     async def _on_llm_response(self, event: LLMResponseEvent):
@@ -134,18 +146,23 @@ class MainControlExtension(AsyncExtension):
         self.ten_env.log_info(
             "[MainControlExtension] Start of sentence detected"
         )
-        try:
-            if self.config.spectrum_avatar:
-                # Invalidate queued output before awaiting either service.
-                self.turn_id += 1
-                await self._avatar_cmd("start_of_sentence")
-        finally:
+        if not self.config.spectrum_avatar:
             await self._interrupt()
+            return
+        # Invalidate pending preparation immediately, but finish flushing before
+        # the next reply can reach the LLM.
+        self.turn_id += 1
+        async with self._turn_lock:
+            try:
+                await self._avatar_cmd("start_of_sentence")
+            finally:
+                await self._interrupt()
 
     @agent_event_handler(VadEndOfSentenceEvent)
     async def _on_vad_end_of_sentence(self, _event: VadEndOfSentenceEvent):
         if self.config.spectrum_avatar:
-            await self._avatar_cmd("end_of_sentence")
+            async with self._turn_lock:
+                await self._avatar_cmd("end_of_sentence")
 
     async def _avatar_cmd(self, name: str, payload=None):
         result, err = await _send_cmd(

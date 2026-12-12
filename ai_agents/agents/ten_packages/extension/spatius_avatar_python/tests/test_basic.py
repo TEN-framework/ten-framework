@@ -86,6 +86,7 @@ def test_spectrum_turn_controls(monkeypatch):
     )
     env = Mock(
         return_result=AsyncMock(),
+        send_data=AsyncMock(),
         send_cmd=AsyncMock(
             return_value=(Mock(get_status_code=lambda: StatusCode.OK), None)
         ),
@@ -97,9 +98,9 @@ def test_spectrum_turn_controls(monkeypatch):
         await avatar.on_cmd(env, cmd)
         return env.return_result.await_args.args[0]
 
-    async def audio(turn, pcm):
+    async def audio(turn, pcm, rate=24000):
         frame = AudioFrame.create("pcm_frame")
-        frame.set_sample_rate(24000)
+        frame.set_sample_rate(rate)
         frame.set_property_from_json("metadata", json.dumps({"turn_id": turn}))
         frame.alloc_buf(len(pcm))
         buf = frame.lock_buf()
@@ -168,6 +169,23 @@ def test_spectrum_turn_controls(monkeypatch):
             call.send_audio(b"cc", end=False),
             call.send_audio(b"", end=True),
         ]
+
+        await command("prepare_reply", turn_id=10)
+        await audio(10, b"dd")
+        await command("start_of_sentence")
+        await command("prepare_reply", turn_id=11)
+        await audio(10, b"xx", rate=12345)
+        await audio(10, b"xx")
+        env.send_data.assert_not_awaited()
+        sdk.send_audio.side_effect = RuntimeError("send failed")
+        await audio(11, b"ee")
+        env.send_data.assert_awaited_once()
+        error = env.send_data.await_args.args[0]
+        payload = ModuleError.model_validate_json(
+            error.get_property_to_json("")[0]
+        )
+        assert payload.id == "11"
+        assert payload.metadata["turn_id"] == 11
 
     asyncio.run(scenario())
 
