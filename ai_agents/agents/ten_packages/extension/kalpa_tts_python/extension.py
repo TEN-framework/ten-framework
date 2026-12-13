@@ -333,8 +333,13 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         self._watch(request)
         client = self.client
         if not await client.wait_ready() or request.closed:
-            # The client that stopped or gave up owns the terminal event.
-            return
+            failed = client.failed
+            if request.closed or failed is None or failed.permanent:
+                # The client that stopped or gave up owns the terminal event.
+                return
+            # The client gave up. Its report may come after the next piece
+            # has replaced it, so the request ends here.
+            raise failed
 
         pieces = _split(text, MAX_UTTERANCE_CHARS)
         overflow = request.open_chars + len(pieces[0]) > MAX_UTTERANCE_CHARS

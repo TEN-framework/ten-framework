@@ -250,6 +250,27 @@ def test_connections_that_keep_failing_are_given_up_on_until_a_new_request(
     assert all(gap >= 0.01 * 2**i for i, gap in enumerate(gaps))
 
 
+def test_a_request_that_waited_for_a_connection_fails_whole(
+    server, config, quick, slow_end
+):
+    server.fail_sessions = 5
+
+    async def script(rec):
+        # All of r1 waits for a connection. The client gives up, and its
+        # report is slow: the later pieces are taken up before it arrives.
+        await rec.say("r1", "Your balance is not", end=False)
+        await rec.say("r1", " ten dollars,", end=False)
+        await rec.say("r1", " it is twenty.")
+        await rec.until(rec.errors)
+        # The report and a new connection would have come by now.
+        await asyncio.sleep(0.5)
+
+    rec = run(config, script)
+    # The pieces that came later are not spoken without the first one.
+    assert rec.errors() == [("r1", NON_FATAL, "connection_closed")]
+    assert not server.utterances and not rec.audio and not rec.ends()
+
+
 def test_failed_connections_are_counted_in_a_row(server, config, quick):
     # Four connections fail and the fifth works. It drops at r2's text and
     # the next one fails too: six failures, but never five in a row.
