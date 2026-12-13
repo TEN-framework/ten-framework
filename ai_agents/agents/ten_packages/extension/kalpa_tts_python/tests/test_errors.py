@@ -128,22 +128,6 @@ def test_a_failure_before_the_flush_ends_the_connection(
     assert bytes(rec.audio) == AUDIO
 
 
-def test_missing_text_input_end_releases_the_next_request(
-    server, config, running, monkeypatch
-):
-    monkeypatch.setattr(running.extension, "INPUT_TIMEOUT_S", 0.2)
-
-    async def script(rec):
-        await rec.say("r1", "An unfinished sentence", end=False)
-        await rec.say("r2", "The next request.")
-
-    rec = run(config, script, "r2")
-    assert rec.errors() == [("r1", NON_FATAL, "input_timeout")]
-    assert rec.ends() == [("r2", OK)]
-    assert server.utterances == ["The next request."]
-    assert bytes(rec.audio) == AUDIO
-
-
 def test_a_request_longer_than_kalpa_can_queue_is_refused(
     server, config, monkeypatch, running
 ):

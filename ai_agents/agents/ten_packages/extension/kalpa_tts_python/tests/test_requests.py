@@ -13,7 +13,7 @@ from ten_packages.extension.kalpa_tts_python.config import (
     DEFAULT_VOICE_ID,
 )
 
-from harness import OK, run
+from harness import INTERRUPTED, OK, run
 from mock_server import AUDIO, AUDIO_MS, FIRST, SAMPLE_RATE
 
 
@@ -183,6 +183,24 @@ def test_non_word_input_does_not_block_the_next_request(server, config, text):
     assert server.utterances == [text, "Hello."]
     assert rec.ends() == [("r1", OK), ("r2", OK)]
     assert not rec.errors()
+
+
+def test_a_request_left_open_holds_the_next_one_until_a_flush(server, config):
+    async def script(rec):
+        await rec.say("r1", "An unfinished sentence", end=False)
+        await rec.say("r2", "The next request.")
+        # TEN starts a request only after the one before it has ended, so
+        # r2 waits behind r1 and none of it reaches Kalpa.
+        await asyncio.sleep(0.3)
+        assert not rec.audio and not rec.ends()
+        await rec.flush()
+        await rec.say("r3", "After the flush.")
+
+    rec = run(config, script, "r3")
+    # The flush ends r1, and TEN drops r2 with the rest of its queue.
+    assert rec.ends() == [("r1", INTERRUPTED), ("r3", OK)]
+    assert server.utterances == ["After the flush."]
+    assert bytes(rec.audio) == AUDIO and not rec.errors()
 
 
 @pytest.mark.parametrize(

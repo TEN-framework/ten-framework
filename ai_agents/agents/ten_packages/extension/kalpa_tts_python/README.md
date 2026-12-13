@@ -58,8 +58,8 @@ Generation parameters such as `temperature`, `acoustic_temperature` and
   `tts_audio_end` with reason `ERROR`. It reconnects with backoff for the
   next request and stops after five consecutive connection failures.
 - **Timeouts.** After 30 seconds without a response to a flushed utterance
-  (`response_timeout`) or activity on unfinished input (`input_timeout`),
-  the extension fails that request and opens a new session.
+  (`response_timeout`), the extension fails that request and opens a new
+  session.
 - **Subtitles.** Kalpa does not return word timestamps, so the extension
   sends no `tts_text_result`.
 

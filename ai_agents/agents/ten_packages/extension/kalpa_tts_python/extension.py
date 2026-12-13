@@ -41,7 +41,6 @@ MAX_ENDED_REQUESTS = 64
 # How long Kalpa may send nothing for an utterance it was asked to speak. A
 # response that never ends would otherwise hold up every later request.
 RESPONSE_TIMEOUT_S = 30.0
-INPUT_TIMEOUT_S = 30.0
 
 ERROR = TTSAudioEndReason.ERROR
 INTERRUPTED = TTSAudioEndReason.INTERRUPTED
@@ -69,7 +68,7 @@ class _Request:
     # Utterances flushed and utterances Kalpa has finished speaking.
     flushes: int = 0
     done: int = 0
-    # Runs out if input or a response stalls.
+    # Runs out if a response stalls.
     deadline: asyncio.TimerHandle | None = None
     input_ended: bool = False
     sending: bool = False
@@ -491,30 +490,21 @@ class KalpaTTSExtension(AsyncTTS2BaseExtension):
         )
 
     def _watch(self, request: _Request) -> None:
-        """Limit silence after a flush and unfinished input blocking the queue."""
+        """Limit how long Kalpa may send nothing after a flush."""
         if request.deadline is not None:
             request.deadline.cancel()
             request.deadline = None
         if request.closed or request.sending:
             return
         if request.done < request.flushes:
-            timeout, kind = RESPONSE_TIMEOUT_S, "response_timeout"
-        elif not request.input_ended:
-            timeout, kind = INPUT_TIMEOUT_S, "input_timeout"
-        else:
-            return
-        request.deadline = asyncio.get_running_loop().call_later(
-            timeout, self._on_timeout, request, kind
-        )
+            request.deadline = asyncio.get_running_loop().call_later(
+                RESPONSE_TIMEOUT_S, self._on_timeout, request
+            )
 
-    def _on_timeout(self, request: _Request, kind: str) -> None:
+    def _on_timeout(self, request: _Request) -> None:
         if request.closed:
             return
-        error = KalpaTTSError(
-            kind,
-            "Timed out waiting for "
-            + ("Kalpa" if kind == "response_timeout" else "text_input_end"),
-        )
+        error = KalpaTTSError("response_timeout", "Timed out waiting for Kalpa")
         self.ten_env.log_error(
             f"vendor_error: {error.error_type}: {error.message}",
             category=LOG_CATEGORY_VENDOR,
