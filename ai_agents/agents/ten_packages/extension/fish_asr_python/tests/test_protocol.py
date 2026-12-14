@@ -43,6 +43,17 @@ def test_turn_mode_is_forwarded(turn_mode):
         assert "eager" not in message["turn_detection"]
 
 
+def test_stream_2_accepts_language_hints_in_config_message():
+    config = FishAudioASRConfig(
+        api_key="secret",
+        model="transcribe-stream-2",
+        language_hints=["zh"],
+    )
+    config.validate_config({16000})
+    message = config.build_config_message()
+    assert message["language_hints"] == ["zh"]
+
+
 def test_context_and_optional_settings_are_forwarded():
     config = FishAudioASRConfig(
         api_key="secret",
@@ -71,6 +82,12 @@ def test_invalid_protocol_fields_are_rejected_before_connecting():
     with pytest.raises(ValueError, match="model"):
         FishAudioASRConfig(
             api_key="secret", model="transcribe-1"
+        ).validate_config({16000})
+    with pytest.raises(ValueError, match="language_hints"):
+        FishAudioASRConfig(
+            api_key="secret",
+            model="transcribe-stream-2",
+            language_hints=["zh", "en"],
         ).validate_config({16000})
 
 
