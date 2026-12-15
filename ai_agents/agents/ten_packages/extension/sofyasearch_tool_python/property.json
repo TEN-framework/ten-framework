@@ -1,0 +1,4 @@
+{
+  "api_key": "${env:SOFYA_API_KEY|}",
+  "max_results": 5
+}
