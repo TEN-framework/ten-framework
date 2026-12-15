@@ -54,6 +54,34 @@ def test_stream_2_accepts_language_hints_in_config_message():
     assert message["language_hints"] == ["zh"]
 
 
+def test_stream_2_forwards_text_format_in_config_message():
+    config = FishAudioASRConfig(
+        api_key="secret",
+        model="transcribe-stream-2",
+        text_format="spoken",
+    )
+    config.validate_config({16000})
+    message = config.build_config_message()
+    assert message["results"]["text_format"] == "spoken"
+
+
+def test_text_format_omitted_when_unset():
+    config = FishAudioASRConfig(api_key="secret", model="transcribe-stream-2")
+    config.validate_config({16000})
+    message = config.build_config_message()
+    assert "text_format" not in message["results"]
+
+
+def test_stream_1_omits_text_format_even_when_configured():
+    config = FishAudioASRConfig(
+        api_key="secret",
+        model="transcribe-stream-1",
+        text_format="spoken",
+    )
+    with pytest.raises(ValueError, match="text_format"):
+        config.validate_config({16000})
+
+
 def test_context_and_optional_settings_are_forwarded():
     config = FishAudioASRConfig(
         api_key="secret",
@@ -88,6 +116,12 @@ def test_invalid_protocol_fields_are_rejected_before_connecting():
             api_key="secret",
             model="transcribe-stream-2",
             language_hints=["zh", "en"],
+        ).validate_config({16000})
+    with pytest.raises(ValueError, match="text_format"):
+        FishAudioASRConfig(
+            api_key="secret",
+            model="transcribe-stream-2",
+            text_format="digits",
         ).validate_config({16000})
 
 

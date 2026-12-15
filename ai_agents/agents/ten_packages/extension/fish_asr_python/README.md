@@ -38,7 +38,9 @@ BCP-47 on `asr_result.language`. Set `result_language_default` in `params` to
 force a fixed BCP-47 value on every result (same as Deepgram/Tencent). When unset,
 vendor `language_code` is used when present; omit it on short or ambiguous turns.
 For `transcribe-stream-2`, you may pass at most one value in `language_hints`
-inside `params` (Fish hint code, e.g. `zh`). `turn_mode` may be `auto`,
+inside `params` (Fish hint code, e.g. `zh`). Set `text_format` to `"written"`
+(default when omitted) or `"spoken"` to control how numbers, amounts, and times
+appear in Fish transcripts. `text_format` is rejected for other models. `turn_mode` may be `auto`,
 `vad`, or `manual`. `auto` enables Fish's user-turn, backchannel,
 background-sound, and eager-end detection. `silence_timeout_ms` must be between
 3000 and 60000 in `auto` mode, or between 300 and 60000 in `vad` and `manual`
