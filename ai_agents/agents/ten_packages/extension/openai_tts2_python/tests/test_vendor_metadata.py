@@ -22,10 +22,10 @@ def test_vendor_metadata_builds_authorization_from_api_key():
     )
 
     assert ext.vendor_metadata() == {
+        "key": "api-secret",
         "url": "https://api.openai.com/v1/audio/speech",
         "model": "gpt-4o-mini-tts",
         "api_key": "api-secret",
-        "authorization": "",
         "voice": "coral",
     }
 
@@ -42,7 +42,7 @@ def test_vendor_metadata_prefers_authorization_header():
 
     metadata = ext.vendor_metadata()
 
-    assert "key" not in metadata
+    assert metadata["key"] == "Bearer header-secret"
     assert metadata["api_key"] == "api-secret"
     assert metadata["authorization"] == "Bearer header-secret"
 
@@ -54,8 +54,8 @@ def test_vendor_metadata_handles_none_api_key():
     metadata = ext.vendor_metadata()
 
     assert "key" not in metadata
-    assert metadata["api_key"] == ""
-    assert metadata["authorization"] == ""
+    assert "api_key" not in metadata
+    assert "authorization" not in metadata
 
 
 def test_vendor_metadata_without_config():

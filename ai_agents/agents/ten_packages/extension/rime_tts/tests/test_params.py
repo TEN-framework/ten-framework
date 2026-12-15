@@ -53,6 +53,24 @@ def test_vendor_metadata_omits_empty_values():
     assert all(metadata.values())
 
 
+def test_vendor_metadata_reports_key_and_api_key():
+    from rime_tts.config import RimeTTSConfig
+    from rime_tts.extension import RimeTTSExtension
+
+    extension = RimeTTSExtension("tts")
+    config = RimeTTSConfig(
+        params={"api_key": "rime-secret", "modelId": "arcana"},
+    )
+    config.update_params()
+    extension.config = config
+
+    metadata = extension.vendor_metadata()
+
+    assert metadata["key"] == "rime-secret"
+    assert metadata["api_key"] == "rime-secret"
+    assert metadata["model"] == "arcana"
+
+
 def test_metadata_uses_lang_parameter_name():
     from rime_tts.config import RimeTTSConfig
     from rime_tts.extension import RimeTTSExtension
