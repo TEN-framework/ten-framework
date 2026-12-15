@@ -45,6 +45,8 @@ def test_start_connection_sets_speech_config_model():
             model="mai-transcribe-2-streaming",
         )
         extension.reconnect_manager = MagicMock()
+        extension.ten_env.send_data = AsyncMock()
+        extension._emit_connection_transition = AsyncMock()  # type: ignore[method-assign]
         extension._register_azure_event_handlers = AsyncMock()  # type: ignore[method-assign]
         extension.input_audio_channels = lambda: 1  # type: ignore[method-assign]
         extension.input_audio_sample_rate = lambda: 16000  # type: ignore[method-assign]
