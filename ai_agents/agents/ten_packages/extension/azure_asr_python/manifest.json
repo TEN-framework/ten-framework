@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "azure_asr_python",
-  "version": "0.3.7",
+  "version": "0.4.1",
   "dependencies": [
     {
       "type": "system",
@@ -32,6 +32,9 @@
               "type": "string"
             },
             "language": {
+              "type": "string"
+            },
+            "model": {
               "type": "string"
             }
           }
