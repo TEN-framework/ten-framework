@@ -1,0 +1,8 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:SHISA_API_KEY|}",
+    "voice_id": "${env:SHISA_TTS_VOICE_ID|61ba1141-60aa-4bc3-a3b3-be1ec20700b3}"
+  }
+}

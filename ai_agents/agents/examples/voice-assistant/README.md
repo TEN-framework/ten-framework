@@ -121,6 +121,8 @@ Available graph names:
 - `voice_assistant_xai_asr` - xAI STT + OpenAI-compatible LLM + ElevenLabs TTS
 - `voice_assistant_xai_tts` - Deepgram STT + OpenAI-compatible LLM + xAI TTS
 - `voice_assistant_xai_full` - xAI STT + OpenAI-compatible LLM + xAI TTS
+- `voice_assistant_shisa` - Shisa AI STT + OpenAI-compatible LLM + Shisa AI
+  TTS (needs `SHISA_API_KEY`)
 - `voice_assistant_jev_router` - Deepgram STT + Jev thinking-mode routing +
   DeepSeek Flash chatbot + ElevenLabs TTS
 

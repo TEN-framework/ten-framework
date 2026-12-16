@@ -88,6 +88,12 @@ HOOKS = {
         "minimax_tts",
         "wss://api.minimax.cn/ws/v1/t2a_v2_bidi",
     ),
+    "shisa_tts_python": (
+        "shisa",
+        "ShisaObserver",
+        "shisa_tts",
+        "wss://api.shisa.ai/ws/tts/realtime",
+    ),
     "soul_tts_python": (
         "soul",
         "SoulObserver",
@@ -109,6 +115,7 @@ CONFIGS = {
     "elevenlabs_multiple_context_tts_python": ("ElevenLabsTTSConfig", "url"),
     "minimax_tts_websocket": ("MinimaxTTSWebsocketConfig", "url"),
     "minimax_tts_websocket_duplex": ("MinimaxTTSWebsocketDuplexConfig", "url"),
+    "shisa_tts_python": ("ShisaTTSConfig", "url"),
     "soul_tts_python": ("SoulTTSWebsocketConfig", "url"),
     "speko_tts2_python": ("SpekoTTS2Config", "base_url"),
 }
