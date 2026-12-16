@@ -232,6 +232,7 @@ class XfyunDialectASRExtension(
                 "use_tts": self.config.use_tts,
                 "nrtMode": self.config.nrtMode,
                 "recognized_language": self.config.recognized_language,
+                "params": self.config.params,
             }
 
             # Create recognition instance with new API

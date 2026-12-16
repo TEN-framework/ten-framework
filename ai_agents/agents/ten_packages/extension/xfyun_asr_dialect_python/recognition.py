@@ -91,6 +91,7 @@ class XfyunWSRecognition:
         if config is None:
             config = {}
         self.config = {**default_config, **config}
+        self.params = self.config.get("params") or {}
 
         self.host = self.config["host"]
         self.callback = callback
@@ -194,19 +195,32 @@ class XfyunWSRecognition:
         params["use_tts"] = self.config.get("use_tts", "false")
         params["nrtMode"] = self.config.get("nrtMode", "true")
 
-        # Optional parameters
-        optional_params = ["multiFuncData", "use_tts", "nrtMode"]
-
-        list_params = []
-        for param in optional_params:
-            if param in self.config:
-                list_params.append((param, str(self.config[param])))
-
-        for param in params:
-            if param in self.config:
-                list_params.append((param, str(params[param])))
-
-        params = OrderedDict(list_params)
+        # Forward vendor-specific parameters supplied through `params`. The
+        # credentials and connection details are used by the client itself and
+        # must not be sent as vendor request parameters.
+        reserved_params = {
+            "app_id",
+            "access_key_id",
+            "access_key_secret",
+            "host",
+            "language",
+            "reconnect_max_delay",
+            "finalize_mode",
+            "mute_pkg_duration_ms",
+            "dump",
+            "dump_path",
+            "dhw_clas",
+        }
+        params.update(
+            {
+                key: value
+                for key, value in self.params.items()
+                if key not in reserved_params and value is not None
+            }
+        )
+        params = OrderedDict(
+            (key, str(value)) for key, value in params.items() if value != ""
+        )
         # Generate URL with signature
         url_params = self._get_access_url(
             params, self.access_key_id, self.app_id, self.access_key_secret
@@ -236,6 +250,7 @@ class XfyunWSRecognition:
 
                 if action == "started":
                     self._log_debug("ASR service started successfully")
+                    await self._send_hotwords()
                     if self.callback:
                         await self.callback.on_open()
                 elif action == "end":
@@ -328,6 +343,22 @@ class XfyunWSRecognition:
             if self.callback:
                 await self.callback.on_error(error_msg)
             return False
+
+    async def _send_hotwords(self):
+        """Send session hotwords using Xfyun's real-time text message."""
+        hotwords = self.params.get("dhw_clas")
+        if isinstance(hotwords, list):
+            hotwords = ",".join(
+                str(item).split("|", 1)[0] for item in hotwords
+            )
+        if not isinstance(hotwords, str) or not hotwords:
+            return
+
+        message = json.dumps(
+            {"business": {"dhw_clas": hotwords}}, ensure_ascii=False
+        )
+        await self.websocket.send(message)
+        self._log_debug("Sent Xfyun session hotwords")
 
     async def send_audio_frame(self, audio_data):
         """
