@@ -64,6 +64,11 @@ def test_context_is_nested_under_input():
     assert request["payload"]["input"] == {"context": context}
 
 
+def test_enable_lang_filter_is_forwarded_when_false():
+    request = make_config(enable_lang_filter=False).build_run_task("task-1")
+    assert request["payload"]["parameters"]["enable_lang_filter"] is False
+
+
 @pytest.mark.parametrize(
     "params, message",
     [
