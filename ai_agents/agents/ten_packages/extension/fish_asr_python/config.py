@@ -4,6 +4,11 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from pydantic import BaseModel, Field
 from ten_ai_base.utils import encrypt
 
+from .language_locales import map_fish_language_code
+
+STREAM_2_MODEL = "transcribe-stream-2"
+TEXT_FORMATS = frozenset({"written", "spoken"})
+
 
 def _redact_configured_url(value: str) -> str:
     """Remove URL userinfo and sensitive query values."""
@@ -89,6 +94,8 @@ class FishAudioASRConfig(BaseModel):
     api_key: str = ""
     url: str = "wss://api.fish.audio/v1/asr/realtime"
     model: str = "transcribe-stream-1"
+    language_hints: list[str] = Field(default_factory=list)
+    text_format: str = ""
     sample_rate: int = 16000
     turn_mode: str = "auto"
     eager: bool = True
@@ -101,6 +108,7 @@ class FishAudioASRConfig(BaseModel):
     context_history: list[dict[str, str]] = Field(default_factory=list)
     context_terms: list[str] = Field(default_factory=list)
     client_reference_id: str = ""
+    result_language_default: str = ""
     dump: bool = False
     dump_path: str = "/tmp"
     params: dict[str, Any] = Field(default_factory=dict)
@@ -111,6 +119,13 @@ class FishAudioASRConfig(BaseModel):
             if hasattr(self, key) and key != "params":
                 setattr(self, key, value)
 
+    def asr_result_language(self, vendor_language_code: str | None) -> str:
+        """ASRResult.language: result_language_default as-is when set, else vendor map."""
+        override = (self.result_language_default or "").strip()
+        if override:
+            return override
+        return map_fish_language_code(vendor_language_code)
+
     def validate_config(self, supported_sample_rates: set[int]) -> None:
         """Validate values before opening a billed realtime session."""
         if not self.api_key.strip():
@@ -120,12 +135,23 @@ class FishAudioASRConfig(BaseModel):
             raise ValueError("url must be a ws:// or wss:// URL with a host")
         if self.model not in {
             "transcribe-stream-1",
+            "transcribe-stream-2",
             "transcribe-1-pro-realtime",
         }:
             raise ValueError(
-                "model must be transcribe-stream-1 or "
+                "model must be transcribe-stream-1, transcribe-stream-2, or "
                 "transcribe-1-pro-realtime"
             )
+        if len(self.language_hints) > 1:
+            raise ValueError("language_hints must contain at most one hint")
+        normalized_text_format = self.text_format.strip()
+        if normalized_text_format:
+            if normalized_text_format not in TEXT_FORMATS:
+                raise ValueError('text_format must be "written" or "spoken"')
+            if self.model != STREAM_2_MODEL:
+                raise ValueError(
+                    "text_format is only supported for transcribe-stream-2"
+                )
         if self.sample_rate not in supported_sample_rates:
             raise ValueError(
                 "sample_rate must be one of "
@@ -198,6 +224,10 @@ class FishAudioASRConfig(BaseModel):
             "vad_events": bool(self.vad_events),
             "eot_events": bool(self.eot_events),
         }
+        if self.model == STREAM_2_MODEL:
+            normalized_text_format = self.text_format.strip()
+            if normalized_text_format:
+                results["text_format"] = normalized_text_format
         message: dict[str, Any] = {
             "type": "config",
             "audio": audio,
@@ -214,6 +244,8 @@ class FishAudioASRConfig(BaseModel):
                 message["context"]["terms"] = terms
         if self.client_reference_id:
             message["client_reference_id"] = self.client_reference_id
+        if self.language_hints:
+            message["language_hints"] = list(self.language_hints[:1])
         return message
 
 

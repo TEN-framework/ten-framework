@@ -27,6 +27,46 @@ def _config(
     return config
 
 
+def test_vendor_metadata_reports_key_and_reference_fields() -> None:
+    from ..extension import CosyTTSExtension
+
+    extension = CosyTTSExtension("tts")
+    extension.config = _config(url="wss://cosy.example")
+
+    metadata = extension.vendor_metadata()
+
+    assert metadata["key"] == "test-key"
+    assert metadata["api_key"] == "test-key"
+    assert metadata["url"] == "wss://cosy.example"
+    assert metadata["model"] == "cosyvoice-v3-flash"
+    assert metadata["voice"] == "longanyang"
+
+
+def test_vendor_metadata_uses_actual_authorization_and_filters_empty() -> None:
+    from ..extension import CosyTTSExtension
+
+    config = CosyTTSConfig.model_validate(
+        {
+            "headers": {"Authorization": "Bearer header-key"},
+            "params": BASE_PARAMS,
+        }
+    )
+    config.update_params()
+    extension = CosyTTSExtension("tts")
+    extension.config = config
+
+    metadata = extension.vendor_metadata()
+
+    assert metadata["key"] == "Bearer header-key"
+    assert metadata["api_key"] == "test-key"
+    assert metadata["authorization"] == "Bearer header-key"
+    assert metadata["model"] == "cosyvoice-v3-flash"
+    assert metadata["voice"] == "longanyang"
+
+    extension.config = CosyTTSConfig()
+    assert extension.vendor_metadata() == {"name": "cosy"}
+
+
 def test_typed_and_constructor_params_are_extracted() -> None:
     config = _config(
         speech_rate=2.0,
