@@ -406,7 +406,7 @@ class QwenASRExtension(AsyncASRBaseExtension):
             if finalize_swap_gated and self._task_start_task is not None:
                 try:
                     await self._task_start_task
-                except Exception:
+                except BaseException:
                     pass
         finally:
             if finalize_swap_gated:
