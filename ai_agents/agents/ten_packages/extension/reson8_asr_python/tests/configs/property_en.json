@@ -1,0 +1,7 @@
+{
+  "params": {
+    "api_key": "${env:RESON8_API_KEY}",
+    "model": "rumble-2",
+    "language": "en"
+  }
+}
