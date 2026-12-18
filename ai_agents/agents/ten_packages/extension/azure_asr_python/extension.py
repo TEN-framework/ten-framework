@@ -80,7 +80,11 @@ class AzureASRExtension(AsyncASRBaseExtension):
     def vendor_metadata(self) -> dict[str, Any]:
         if self.config is None:
             return {}
-        fields = {"key": self.config.key, "region": self.config.region}
+        fields = {
+            "key": self.config.key,
+            "region": self.config.region,
+            "model": self.config.model,
+        }
         return {k: v for k, v in fields.items() if v}
 
     @override
@@ -162,6 +166,13 @@ class AzureASRExtension(AsyncASRBaseExtension):
             await self.send_asr_error(error)
             await self.on_disconnected(code=error.code, message=error.message)
             return
+
+        if self.config.model:
+            speech_config.model = self.config.model
+            self.ten_env.log_info(
+                f"azure recognition model: {self.config.model}",
+                category=LOG_CATEGORY_VENDOR,
+            )
 
         stream_format = speechsdk.audio.AudioStreamFormat(
             channels=self.input_audio_channels(),

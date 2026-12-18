@@ -9,6 +9,8 @@ class AzureASRConfig(BaseModel):
     key: str = ""
     region: str = ""
     language: str = "en-US"
+    # Azure Speech recognition model (e.g. mai-transcribe-2-streaming). Empty uses the service default.
+    model: str = ""
     language_list: list[str] = Field(default_factory=list)
     sample_rate: int = 16000
     params: dict[str, Any] = Field(default_factory=dict)
