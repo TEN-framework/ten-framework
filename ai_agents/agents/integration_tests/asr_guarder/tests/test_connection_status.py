@@ -52,6 +52,7 @@ _EXTENSIONS_WITH_CONNECTION_STATUS = frozenset(
         "speko_asr_python",
         "tencent_asr_python",
         "xfyun_asr_dialect_python",
+        "yoob_asr_python",
     }
 )
 
