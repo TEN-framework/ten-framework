@@ -46,6 +46,7 @@ def test_config_extracts_nested_params() -> None:
         "reconnect_max_delay",
         "reconnect_max_attempts",
         "buffer_max_bytes",
+        "punctuation_wait_ms",
     ],
 )
 def test_config_rejects_legacy_top_level_params(field: str) -> None:
@@ -175,6 +176,8 @@ def test_config_sanitizes_credentials_and_control_characters_in_errors() -> (
         ("sample_rate", 0),
         ("reconnect_max_attempts", 0),
         ("buffer_max_bytes", 0),
+        ("punctuation_wait_ms", -1),
+        ("punctuation_wait_ms", 2001),
     ],
 )
 def test_config_rejects_invalid_values(field: str, value: object) -> None:

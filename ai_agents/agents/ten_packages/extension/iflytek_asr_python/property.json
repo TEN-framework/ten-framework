@@ -18,6 +18,7 @@
     "reconnect_delay": 0.5,
     "reconnect_max_delay": 8.0,
     "reconnect_max_attempts": 5,
+    "punctuation_wait_ms": 400,
     "buffer_max_bytes": 10485760
   }
 }

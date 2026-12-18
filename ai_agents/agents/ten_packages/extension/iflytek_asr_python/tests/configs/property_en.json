@@ -1,8 +1,8 @@
 {
   "params": {
     "url": "${env:IFLYTEK_ASR_URL}",
-    "app_id": "${env:IFLYTEK_APP_ID}",
-    "biz_id": "${env:IFLYTEK_BIZ_ID}",
+    "app_id": "${env:IFLYTEK_APP_ID|}",
+    "biz_id": "${env:IFLYTEK_BIZ_ID|}",
     "language": "en-US",
     "sample_rate": 16000,
     "connect_timeout": 10.0,

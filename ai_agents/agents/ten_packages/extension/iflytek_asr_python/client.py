@@ -19,6 +19,8 @@ from .protocol import (
     IFlytekResponse,
     build_audio_request,
     build_finalize_request,
+    can_wait_for_punctuation,
+    merge_sentence_ending,
     parse_response,
 )
 
@@ -82,7 +84,7 @@ class IFlytekAsrClient:
 
             current_task = asyncio.current_task()
             if receive_task is not None and receive_task is not current_task:
-                receive_task.cancel()
+                # close 会结束消息迭代，等接收任务把最后一条字幕送完。
                 with suppress(asyncio.CancelledError):
                     await receive_task
 
@@ -133,17 +135,73 @@ class IFlytekAsrClient:
             self._finalizing = True
             return True
 
-    async def _receive_loop(self, websocket: Any) -> None:
-        terminal_received = False
+    async def _forward_responses(self, websocket: Any) -> bool:
+        # 每条连接独占暂存区，重连或更换流后不会继承前一句。
+        pending: IFlytekResponse | None = None
+        last_sentence: IFlytekResponse | None = None
+        deadline = 0.0
+        loop = asyncio.get_running_loop()
+        messages = aiter(websocket)
+        wait_seconds = self.config.punctuation_wait_ms / 1000
         try:
-            async for message in websocket:
+            while True:
+                if pending is None:
+                    message = await anext(messages)
+                else:
+                    # 超时只释放正文，正在接收的消息仍须按顺序处理。
+                    incoming = asyncio.ensure_future(anext(messages))
+                    try:
+                        ready, _ = await asyncio.wait(
+                            [incoming], timeout=max(0, deadline - loop.time())
+                        )
+                        if not ready:
+                            body, pending = pending, None
+                            await self.listener.on_response(body)
+                        message = await incoming
+                    finally:
+                        if not incoming.done():
+                            incoming.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await incoming
+
                 response = parse_response(
                     message, self.config.output_language()
                 )
+                if response.transcript is None and not response.terminal:
+                    await self.listener.on_response(response)
+                    continue
+                if (
+                    wait_seconds
+                    and last_sentence is not None
+                    and response == last_sentence
+                ):
+                    continue
+                last_sentence = None
+                if pending is not None:
+                    body, pending = pending, None
+                    merged = merge_sentence_ending(body, response)
+                    if merged is None:
+                        await self.listener.on_response(body)
+                    else:
+                        last_sentence = response
+                        response = merged
+                if wait_seconds and can_wait_for_punctuation(response):
+                    pending = last_sentence = response
+                    deadline = loop.time() + wait_seconds
+                    continue
                 await self.listener.on_response(response)
                 if response.terminal:
-                    terminal_received = True
-                    break
+                    return True
+        except StopAsyncIteration:
+            return False
+        finally:
+            if pending is not None:
+                await self.listener.on_response(pending)
+
+    async def _receive_loop(self, websocket: Any) -> None:
+        terminal_received = False
+        try:
+            terminal_received = await self._forward_responses(websocket)
         except Exception as error:
             await self.listener.on_error(error)
         finally:
