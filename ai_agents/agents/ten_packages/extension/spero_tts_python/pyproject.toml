@@ -1,0 +1,11 @@
+[project]
+name = "spero-tts-python"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "certifi",
+    "httpcore>=1.0.0",
+    "httpx[http2]>=0.28.1",
+    "pydantic>=2.0.0",
+    "typing-extensions>=4.5.0",
+]

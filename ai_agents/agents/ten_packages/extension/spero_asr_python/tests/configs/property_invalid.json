@@ -1,0 +1,9 @@
+{
+  "params": {
+    "api_key": "invalid",
+    "base_url": "wss://api.spero.audio/v1/audio/stream",
+    "model": "odesa-1-pro",
+    "language": "en",
+    "sample_rate": 16000
+  }
+}
