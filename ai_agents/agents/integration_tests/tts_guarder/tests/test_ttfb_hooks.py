@@ -1,4 +1,4 @@
-"""Deterministic wire fixtures for the first-batch TTFB modes and Speko."""
+"""Deterministic wire fixtures for the first-batch TTFB modes, Speko and Blaze."""
 
 import gzip
 import json
@@ -12,6 +12,7 @@ from .ttfb_hooks.bytedance_duplex import ByteDanceDuplexObserver
 from .ttfb_hooks.minimax import MiniMaxObserver
 from .ttfb_hooks.soul import SoulObserver
 from .ttfb_hooks.speko import SpekoObserver
+from .ttfb_hooks.blaze import BlazeObserver
 from .test_soul_ttfb_reference import gateway_frame
 
 
@@ -46,6 +47,10 @@ def wire(mode, context, audio=False, empty=False):
         if audio:
             return pcm
         return json.dumps({"type": "input.append", "text": text})
+    if mode == "blaze":
+        if audio:
+            return pcm
+        return json.dumps({"type": "input_text.append", "text": text})
     if mode == "bytedance-duplex":
         return duplex(
             352 if audio else 200,
@@ -88,6 +93,7 @@ def wire(mode, context, audio=False, empty=False):
         ("minimax-duplex", MiniMaxObserver),
         ("soul", SoulObserver),
         ("speko", SpekoObserver),
+        ("blaze", BlazeObserver),
     ],
 )
 def test_hook_times_only_first_text_and_nonempty_audio(
@@ -150,6 +156,7 @@ def test_context_does_not_cross_requests(monkeypatch, mode, observer_class):
         ("minimax-duplex", "minimax_tts_websocket_duplex", "minimax_tts"),
         ("soul", "soul_tts_python", "soul_tts"),
         ("speko", "speko_tts2_python", "client"),
+        ("blaze", "blaze_tts_python", "blaze_tts"),
     ],
 )
 def test_hook_installs_on_transport_and_restores(
@@ -248,6 +255,7 @@ async def _transport_scenario(monkeypatch, mode, extension, filename):
         ("minimax-duplex", MiniMaxObserver),
         ("soul", SoulObserver),
         ("speko", SpekoObserver),
+        ("blaze", BlazeObserver),
     ],
 )
 def test_hook_defers_decode_and_retains_first_audio_arrival(
@@ -356,4 +364,53 @@ def test_speko_old_connection_audio_cannot_complete_new_request(monkeypatch):
     assert reference.elapsed_ms("new") is None
     now[0] = 20_000_000
     connection.observe_receive(wire("speko", "new", audio=True))
+    assert reference.elapsed_ms("new") == 20
+
+
+def test_blaze_hook_ignores_control_frames_and_events(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("tests.ttfb_hooks.base.time.monotonic_ns", lambda: now[0])
+    reference = TTFBReference()
+    observer = BlazeObserver(reference)
+    reference.begin_request("request")
+    for frame in (
+        {"type": "session.update", "session": {"speed": 1.0}},
+        {"type": "input_text.append", "text": " \n\t"},
+        {"type": "input_text.flush"},
+    ):
+        observer.observe_send(json.dumps(frame))
+    now[0] = 10_000_000
+    observer.observe_send(wire("blaze", "request"))
+    observer.observe_send(json.dumps({"type": "input_text.flush"}))
+    for event in (
+        {"type": "session.created", "session": {}},
+        {"type": "speech.started"},
+        {"type": "speech.audio.started", "format": "pcm", "sample_rate": 24000},
+    ):
+        now[0] += 5_000_000
+        observer.observe_receive(json.dumps(event))
+    now[0] = 40_000_000
+    observer.observe_receive(b"")
+    assert reference.elapsed_ms("request") is None
+    now[0] = 45_000_000
+    observer.observe_receive(wire("blaze", "request", audio=True))
+    observer.observe_receive(json.dumps({"type": "speech.done", "status": "completed"}))
+    assert reference.elapsed_ms("request") == 35
+
+
+def test_blaze_old_connection_audio_cannot_complete_new_request(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("tests.ttfb_hooks.base.time.monotonic_ns", lambda: now[0])
+    reference = TTFBReference()
+    old_connection = BlazeObserver(reference)
+    reference.begin_request("old")
+    old_connection.observe_send(wire("blaze", "old"))
+    reference.begin_request("new")
+    connection = BlazeObserver(reference)
+    connection.observe_send(wire("blaze", "new"))
+    now[0] = 10_000_000
+    old_connection.observe_receive(wire("blaze", "old", audio=True))
+    assert reference.elapsed_ms("new") is None
+    now[0] = 20_000_000
+    connection.observe_receive(wire("blaze", "new", audio=True))
     assert reference.elapsed_ms("new") == 20
