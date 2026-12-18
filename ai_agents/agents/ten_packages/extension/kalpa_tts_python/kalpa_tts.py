@@ -90,7 +90,7 @@ def _error_from_message(
     error_type = str(body.get("type") or "error")
     return KalpaTTSError(
         error_type,
-        # Vendor messages can quote the text or credentials sent to Kalpa.
+        # Downstream, only the type. Kalpa's own text is logged at debug.
         f"Kalpa reported {error_type}",
         permanent=error_type in PERMANENT_CLOSE_CODES.values()
         or (opening and error_type == INVALID_REQUEST),
@@ -356,8 +356,9 @@ class KalpaTTSClient:
     def _reported_error(
         self, message: dict[str, Any], *, opening: bool = False
     ) -> KalpaTTSError:
-        """The error in a Kalpa `error` message. Kalpa's own text, which
-        names what was refused, goes to the debug log only."""
+        """The error in a Kalpa `error` message. Kalpa's text names what was
+        refused (a setting, the voice or a limit), never the text or the key
+        sent, and goes to the debug log only."""
         error = _error_from_message(message, opening=opening)
         body = message.get("error")
         detail = body.get("message") if isinstance(body, dict) else None
