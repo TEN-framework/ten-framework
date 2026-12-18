@@ -17,9 +17,8 @@ We welcome all forms of contributions:
 
 ### Required Reading
 
-1. Read our [Code of Conduct](./CLA.md) - all contributors must follow our community guidelines
-2. Sign the [Contributor License Agreement (CLA)](../../CLA.md) - required for all contributions
-3. Review the project [README](../../README.md) to understand the architecture
+1. Read and sign the [Contributor License Agreement (CLA)](../../CLA.md) - required for all contributions
+2. Review the project [README](../../README.md) to understand the architecture
 
 ### Prerequisites
 
