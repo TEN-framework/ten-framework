@@ -185,10 +185,6 @@ class MockKalpaServer:
                     kind = {"overload": "overloaded"}.get(
                         started[1], "inference_error"
                     )
-                    if not flush:
-                        # The error waits for the rest of the utterance, so it
-                        # never arrives while the extension is still sending.
-                        await self._until_flush(ws)
                     await self._error(ws, kind, not flush, started[0])
                     if not flush:
                         await ws.close(code=1011, reason="utterance failed")
@@ -264,13 +260,6 @@ class MockKalpaServer:
             return False
         self._released.clear()
         return True
-
-    @staticmethod
-    async def _until_flush(ws: Any) -> None:
-        """Read what the extension still sends of the utterance, up to its
-        flush."""
-        while not json.loads(await ws.recv()).get("flush"):
-            pass
 
     async def _audio(self, ws: Any, response_id: str, index: int) -> None:
         await self._send(

@@ -58,6 +58,15 @@ PERMANENT_CLOSE_CODES = {
 INVALID_REQUEST = "invalid_request"
 CLOSE_INVALID_REQUEST = 4400
 
+# Once speech has been sent, an error can quote it. Only these fixed
+# streaming messages are safe to include in the vendor debug log.
+SAFE_STREAM_MESSAGES = (
+    "text must be a string.",
+    "flush must be a boolean.",
+    "The model is temporarily overloaded. Retry shortly.",
+    "The inference backend failed.",
+)
+
 _KEEPALIVE_MESSAGE = json.dumps({"type": "sendText", "text": ""})
 
 
@@ -90,7 +99,7 @@ def _error_from_message(
     error_type = str(body.get("type") or "error")
     return KalpaTTSError(
         error_type,
-        # Downstream, only the type. Kalpa's own text is logged at debug.
+        # Only the type goes downstream.
         f"Kalpa reported {error_type}",
         permanent=error_type in PERMANENT_CLOSE_CODES.values()
         or (opening and error_type == INVALID_REQUEST),
@@ -356,20 +365,20 @@ class KalpaTTSClient:
     def _reported_error(
         self, message: dict[str, Any], *, opening: bool = False
     ) -> KalpaTTSError:
-        """The error in a Kalpa `error` message. Kalpa's text names what was
-        refused (a setting, the voice or a limit) and never quotes the text
-        sent. It goes to the debug log only, with the key masked."""
+        """Keep the rejected voice or setting in the vendor debug log."""
         error = _error_from_message(message, opening=opening)
         body = message.get("error")
-        detail = (
-            str(body.get("message") or "") if isinstance(body, dict) else ""
-        )
-        if self._config.api_key:
-            detail = detail.replace(self._config.api_key, "***")
-        self._ten_env.log_debug(
-            f"vendor_error: {error.error_type}: {detail}",
-            category=LOG_CATEGORY_VENDOR,
-        )
+        detail = body.get("message") if isinstance(body, dict) else None
+        log = f"vendor_error: {error.error_type}"
+        if (
+            isinstance(detail, str)
+            and detail
+            and (opening or detail in SAFE_STREAM_MESSAGES)
+        ):
+            if self._config.api_key:
+                detail = detail.replace(self._config.api_key, "***")
+            log += f": {detail}"
+        self._ten_env.log_debug(log, category=LOG_CATEGORY_VENDOR)
         return error
 
     async def _keepalive(self, ws: Any) -> None:

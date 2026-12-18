@@ -115,7 +115,9 @@ def test_kalpa_error_text_goes_to_the_debug_log_only(running):
     client = running.kalpa_tts.KalpaTTSClient(config, Env(), None)
     text = f"Unknown voice 'x' for {SECRET}."
     reported = {"type": "invalid_request", "message": text}
-    error = client._reported_error({"type": "error", "error": reported})
+    error = client._reported_error(
+        {"type": "error", "error": reported}, opening=True
+    )
     # Downstream, the error names its type only. Kalpa's text, which says
     # what was refused, is in the debug log, with the key masked.
     assert error.message == "Kalpa reported invalid_request"
@@ -123,6 +125,19 @@ def test_kalpa_error_text_goes_to_the_debug_log_only(running):
     assert logged == [
         ("vendor_error: invalid_request: Unknown voice 'x' for ***.", vendor)
     ]
+
+    # Once speech has been sent, a rejected message can quote it.
+    reported["message"] = "Cannot say 'This request is in trouble.'"
+    error = client._reported_error({"type": "error", "error": reported})
+    assert error.message == "Kalpa reported invalid_request"
+    assert logged[-1] == ("vendor_error: invalid_request", vendor)
+
+    reported["message"] = "text must be a string."
+    client._reported_error({"type": "error", "error": reported})
+    assert logged[-1] == (
+        "vendor_error: invalid_request: text must be a string.",
+        vendor,
+    )
 
 
 @pytest.mark.parametrize(
@@ -137,6 +152,8 @@ def test_a_failure_before_the_flush_ends_the_connection(
 
     async def script(rec):
         await rec.say("r1", first, end=False)
+        # The server must reject the open utterance before its last input.
+        await rec.until(rec.errors)
         await rec.say("r1", " And a little more.")
         await rec.say("r2", "The next request.")
 
