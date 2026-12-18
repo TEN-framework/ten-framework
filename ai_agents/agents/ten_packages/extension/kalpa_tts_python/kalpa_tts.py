@@ -282,7 +282,7 @@ class KalpaTTSClient:
             if not isinstance(message, dict):
                 raise ValueError("not a JSON object")
             if message.get("type") == "error":
-                raise _error_from_message(message, opening=True)
+                raise self._reported_error(message, opening=True)
             if message.get("type") != "sessionCreated":
                 raise ValueError("no sessionCreated")
         except ConnectionClosed as exc:
@@ -342,7 +342,7 @@ class KalpaTTSClient:
                         str(message.get("status") or "completed"),
                     )
                 elif kind == "error":
-                    error = _error_from_message(message)
+                    error = self._reported_error(message)
                     if message.get("fatal") or error.permanent:
                         return error
                     await self._emit("on_response_error", error)
@@ -352,6 +352,20 @@ class KalpaTTSClient:
         finally:
             keepalive.cancel()
             await asyncio.gather(keepalive, return_exceptions=True)
+
+    def _reported_error(
+        self, message: dict[str, Any], *, opening: bool = False
+    ) -> KalpaTTSError:
+        """The error in a Kalpa `error` message. Kalpa's own text, which
+        names what was refused, goes to the debug log only."""
+        error = _error_from_message(message, opening=opening)
+        body = message.get("error")
+        detail = body.get("message") if isinstance(body, dict) else None
+        self._ten_env.log_debug(
+            f"vendor_error: {error.error_type}: {detail}",
+            category=LOG_CATEGORY_VENDOR,
+        )
+        return error
 
     async def _keepalive(self, ws: Any) -> None:
         """An empty `sendText` is a no-op for Kalpa and resets its idle timer."""

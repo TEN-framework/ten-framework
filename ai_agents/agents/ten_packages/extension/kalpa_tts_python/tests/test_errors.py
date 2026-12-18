@@ -103,6 +103,25 @@ def test_a_request_in_trouble_ends_once_and_the_next_one_completes(
     assert texts[0] not in repr(rec.of("error"))
 
 
+def test_kalpa_error_text_goes_to_the_debug_log_only(running):
+    logged = []
+
+    class Env:
+        def log_debug(self, message, category=None):
+            logged.append((message, category))
+
+    client = running.kalpa_tts.KalpaTTSClient(None, Env(), None)
+    reported = {"type": "invalid_request", "message": "Unknown voice 'x'."}
+    error = client._reported_error({"type": "error", "error": reported})
+    # Downstream, the error names its type only. Kalpa's text, which says
+    # what was refused, is in the debug log.
+    assert error.message == "Kalpa reported invalid_request"
+    vendor = running.kalpa_tts.LOG_CATEGORY_VENDOR
+    assert logged == [
+        ("vendor_error: invalid_request: Unknown voice 'x'.", vendor)
+    ]
+
+
 @pytest.mark.parametrize(
     "how, error_type",
     [("overload", "overloaded"), ("error_early", "inference_error")],
