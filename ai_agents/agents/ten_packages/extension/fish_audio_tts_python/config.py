@@ -15,7 +15,7 @@ class FishAudioTTSConfig(BaseModel):
     sample_rate: int = 16000
     dump: bool = False
     dump_path: str = "/tmp"
-    backend: str = "speech-1.5"
+    backend: str = "s3-pro"
     flush_mode: str = DEFAULT_FLUSH_MODE
     flush_mode_warning: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
