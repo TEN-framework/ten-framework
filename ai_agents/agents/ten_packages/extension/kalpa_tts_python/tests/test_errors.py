@@ -4,6 +4,7 @@
 # See the LICENSE file for more information.
 #
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,15 +111,17 @@ def test_kalpa_error_text_goes_to_the_debug_log_only(running):
         def log_debug(self, message, category=None):
             logged.append((message, category))
 
-    client = running.kalpa_tts.KalpaTTSClient(None, Env(), None)
-    reported = {"type": "invalid_request", "message": "Unknown voice 'x'."}
+    config = SimpleNamespace(api_key=SECRET)
+    client = running.kalpa_tts.KalpaTTSClient(config, Env(), None)
+    text = f"Unknown voice 'x' for {SECRET}."
+    reported = {"type": "invalid_request", "message": text}
     error = client._reported_error({"type": "error", "error": reported})
     # Downstream, the error names its type only. Kalpa's text, which says
-    # what was refused, is in the debug log.
+    # what was refused, is in the debug log, with the key masked.
     assert error.message == "Kalpa reported invalid_request"
     vendor = running.kalpa_tts.LOG_CATEGORY_VENDOR
     assert logged == [
-        ("vendor_error: invalid_request: Unknown voice 'x'.", vendor)
+        ("vendor_error: invalid_request: Unknown voice 'x' for ***.", vendor)
     ]
 
 

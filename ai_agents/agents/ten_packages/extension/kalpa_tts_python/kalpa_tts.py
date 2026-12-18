@@ -357,11 +357,15 @@ class KalpaTTSClient:
         self, message: dict[str, Any], *, opening: bool = False
     ) -> KalpaTTSError:
         """The error in a Kalpa `error` message. Kalpa's text names what was
-        refused (a setting, the voice or a limit), never the text or the key
-        sent, and goes to the debug log only."""
+        refused (a setting, the voice or a limit) and never quotes the text
+        sent. It goes to the debug log only, with the key masked."""
         error = _error_from_message(message, opening=opening)
         body = message.get("error")
-        detail = body.get("message") if isinstance(body, dict) else None
+        detail = (
+            str(body.get("message") or "") if isinstance(body, dict) else ""
+        )
+        if self._config.api_key:
+            detail = detail.replace(self._config.api_key, "***")
         self._ten_env.log_debug(
             f"vendor_error: {error.error_type}: {detail}",
             category=LOG_CATEGORY_VENDOR,
