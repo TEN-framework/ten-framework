@@ -4,23 +4,36 @@
 # See the LICENSE file for more information.
 #
 import asyncio
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import time
 from typing import TypedDict
 
 from agora_token_builder import RtcTokenBuilder
-from ten_runtime import AsyncTenEnv
+from ten_runtime import (
+    AsyncTenEnv,
+    AudioFrame,
+    Cmd,
+    CmdResult,
+    Data,
+    StatusCode,
+)
 from ten_ai_base.config import BaseConfig
+from ten_ai_base.const import CMD_PROPERTY_RESULT
+from ten_ai_base.message import TTSAudioEndReason
 from ten_ai_base.utils import encrypt
 from spatius import (
     AgoraEgressConfig,
+    AgoraTransportConfig,
     AudioFormat,
     OggOpusEncoderConfig,
-    new_avatar_session,
+    new_prism_session,
+    new_spectrum_session,
 )
 
 from .avatar_base import AsyncAvatarBaseExtension
+from .spectrum_turns import SpectrumTurns
 
 DEFAULT_AUDIO_FORMAT = AudioFormat.OGG_OPUS.value
 SUPPORTED_OPUS_SAMPLE_RATES = {8000, 12000, 16000, 24000, 48000}
@@ -32,6 +45,7 @@ class SpatiusParams(TypedDict, total=False):
     spatius_api_key: str
     spatius_app_id: str
     spatius_avatar_id: str
+    model: str
     agora_uid: str
     agora_token: str
     agora_appid: str
@@ -50,6 +64,8 @@ class SpatiusConfig(BaseConfig):
     spatius_api_key: str = ""
     spatius_app_id: str = ""
     spatius_avatar_id: str = ""
+    model: str = "prism"
+    spectrum_controls: bool = False
 
     agora_uid: str = ""
     agora_token: str = ""
@@ -78,6 +94,9 @@ class SpatiusConfig(BaseConfig):
 
         if "spatius_avatar_id" in self.params:
             self.spatius_avatar_id = self.params["spatius_avatar_id"]
+
+        if "model" in self.params:
+            self.model = self.params["model"]
 
         if "agora_uid" in self.params:
             self.agora_uid = self.params["agora_uid"]
@@ -143,6 +162,11 @@ class SpatiusConfig(BaseConfig):
         if self.sample_rate <= 0:
             raise ValueError("sample_rate must be greater than 0")
 
+        if self.model not in ("prism", "spectrum"):
+            raise ValueError("params.model must be prism or spectrum")
+        if self.spectrum_controls and self.model != "spectrum":
+            raise ValueError("spectrum_controls requires params.model=spectrum")
+
         try:
             self.audio_format = AudioFormat(self.audio_format).value
         except ValueError as exc:
@@ -169,9 +193,13 @@ class SpatiusConfig(BaseConfig):
             raise ValueError("session_expire_minutes must be greater than 0")
 
         try:
-            int(self.agora_uid)
+            uid = int(self.agora_uid)
         except ValueError as exc:
             raise ValueError("params.agora_uid must be an integer") from exc
+        if self.model == "spectrum" and not 1 <= uid <= 2**32 - 1:
+            raise ValueError(
+                "Spectrum requires params.agora_uid in 1..4294967295"
+            )
 
     def resolve_agora_token(self) -> str:
         """Return configured Agora token or generate one from app cert."""
@@ -208,6 +236,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         self.session = None
         self.ten_env: AsyncTenEnv | None = None
         self.connection_id = ""
+        self.turns: SpectrumTurns | None = None
         self.event_loop: asyncio.AbstractEventLoop | None = None
 
     def _on_frame_received(self, frame_data: bytes, is_last: bool) -> None:
@@ -236,8 +265,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 self.ten_env,
                 f"Spatius session error: {error}",
                 code=-1,
-                vendor_code=type(error).__name__,
-                vendor_message=str(error),
+                error=error,
             )
         )
 
@@ -265,6 +293,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 f"{self._masked_api_key()}, "
                 f"app_id={self.config.spatius_app_id}, "
                 f"avatar_id={self.config.spatius_avatar_id}, "
+                f"model={self.config.model}, "
                 f"region={self._region() or '(sdk default)'}, "
                 f"agora_uid={self.config.agora_uid}, "
                 f"agora_token={self._masked_agora_token()}, "
@@ -284,8 +313,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 ten_env,
                 f"Spatius config validation failed: {e}",
                 code=-1012,
-                vendor_code=type(e).__name__,
-                vendor_message=str(e),
+                error=e,
             )
             return False
 
@@ -323,15 +351,8 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
             f"[Spatius] Connecting (avatar_id={self.config.spatius_avatar_id})"
         )
 
-        # Create avatar session using spatius with Agora egress.
         avatar_uid = int(self.config.agora_uid)
         agora_token = self.config.resolve_agora_token()
-        agora_egress = AgoraEgressConfig(
-            channel_name=self.config.agora_channel,
-            token=agora_token,
-            uid=avatar_uid,
-            publisher_id=self.config.agora_uid,
-        )
 
         session_kwargs = {
             "api_key": self.config.spatius_api_key,
@@ -342,8 +363,6 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
             "sample_rate": self.config.sample_rate,
             "audio_format": AudioFormat(self.config.audio_format),
             "ogg_opus_encoder": self._ogg_opus_encoder_config(),
-            "agora_egress": agora_egress,
-            "transport_frames": self._on_frame_received,
             "on_error": self._on_error,
             "on_close": self._on_close,
         }
@@ -351,7 +370,26 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         if region:
             session_kwargs["region"] = region
 
-        self.session = new_avatar_session(**session_kwargs)
+        if self.config.model == "spectrum":
+            self.session = new_spectrum_session(
+                transport=AgoraTransportConfig(
+                    channel_name=self.config.agora_channel,
+                    token=agora_token,
+                    uid=avatar_uid,
+                ),
+                **session_kwargs,
+            )
+        else:
+            self.session = new_prism_session(
+                agora_egress=AgoraEgressConfig(
+                    channel_name=self.config.agora_channel,
+                    token=agora_token,
+                    uid=avatar_uid,
+                    publisher_id=self.config.agora_uid,
+                ),
+                transport_frames=self._on_frame_received,
+                **session_kwargs,
+            )
 
         # Initialize session (obtains authentication token)
         await self.session.init()
@@ -359,6 +397,40 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
         # Establish WebSocket connection
         connection_id = await self.session.start()
         self.connection_id = str(connection_id)
+        if self.config.spectrum_controls:
+            detail = await self.session.get_avatar_detail()
+            self.turns = SpectrumTurns(self.session, detail.available_emotions)
+            if self.turns.emotions:
+                tool = Cmd.create("tool_register")
+                tool.set_property_from_json(
+                    "tool",
+                    json.dumps(
+                        {
+                            "name": "set_reply_expression",
+                            "description": "Choose the avatar expression before speaking this reply. Omit for the default expression.",
+                            "parameters": [
+                                {
+                                    "name": "emotion",
+                                    "type": "string",
+                                    "required": True,
+                                    "description": "Choose one of: "
+                                    + json.dumps(
+                                        self.turns.emotions, ensure_ascii=False
+                                    ),
+                                }
+                            ],
+                        }
+                    ),
+                )
+                result, err = await ten_env.send_cmd(tool)
+                if (
+                    err
+                    or not result
+                    or result.get_status_code() != StatusCode.OK
+                ):
+                    ten_env.log_warn(
+                        "Spatius expression tool was not registered"
+                    )
         ten_env.log_info(
             f"[Spatius] Connected successfully (connection_id={connection_id})"
         )
@@ -371,6 +443,7 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
 
     async def disconnect_from_avatar(self, ten_env: AsyncTenEnv) -> None:
         """Disconnect from Spatius avatar service."""
+        self.turns = None
         if self.session:
             try:
                 await self.session.close()
@@ -381,6 +454,106 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
                 self.connection_id = ""
 
         ten_env.log_info("[Spatius] Disconnected")
+
+    async def on_cmd(self, ten_env: AsyncTenEnv, cmd: Cmd) -> None:
+        name = cmd.get_name()
+        if name not in (
+            "prepare_reply",
+            "start_of_sentence",
+            "end_of_sentence",
+            "tool_call",
+            "set_reply_expression",
+        ):
+            return await super().on_cmd(ten_env, cmd)
+        try:
+            turns = self.turns
+            if turns is None:
+                raise ValueError("Spectrum controls are not active")
+            async with turns.lock:
+                if name == "start_of_sentence":
+                    self._clear_request_context()
+                    await turns.speech_start()
+                elif name == "end_of_sentence":
+                    await turns.speech_end()
+                else:
+                    turn, err = cmd.get_property_int("turn_id")
+                    if err:
+                        raise ValueError("Missing integer turn_id")
+                    if name == "prepare_reply":
+                        await turns.prepare(turn)
+                        self._clear_request_context()
+                    else:
+                        if (
+                            name == "tool_call"
+                            and cmd.get_property_string("name")[0]
+                            != "set_reply_expression"
+                        ):
+                            raise ValueError("Unknown avatar tool")
+                        path = (
+                            "arguments.emotion"
+                            if name == "tool_call"
+                            else "emotion"
+                        )
+                        emotion, _ = cmd.get_property_string(path)
+                        turns.select(turn, emotion)
+            result = CmdResult.create(StatusCode.OK, cmd)
+            message = "Expression selected for this reply."
+        except Exception as exc:
+            message = str(exc)
+            ten_env.log_warn(f"Spatius {name}: {message}")
+            # A tool rejection is still an LLM result: let the model reply normally.
+            status = StatusCode.OK if name == "tool_call" else StatusCode.ERROR
+            result = CmdResult.create(status, cmd)
+            result.set_property_string("detail", message)
+        if name == "tool_call":
+            result.set_property_from_json(
+                CMD_PROPERTY_RESULT,
+                json.dumps({"type": "llmresult", "content": message}),
+            )
+        await ten_env.return_result(result)
+
+    async def on_audio_frame(
+        self, ten_env: AsyncTenEnv, frame: AudioFrame
+    ) -> None:
+        if not self.config or not self.config.spectrum_controls:
+            return await super().on_audio_frame(ten_env, frame)
+        turns = self.turns
+        turn, err = frame.get_property_int("metadata.turn_id")
+        if err or turns is None:
+            return
+        # Validate before the base class records metadata or reports errors.
+        async with turns.lock:
+            if turns.open and turn == turns.latest:
+                await super().on_audio_frame(ten_env, frame)
+
+    async def accept_audio(self, audio: bytes) -> None:
+        if self.turns:
+            await self.turns.audio(audio)
+        else:
+            await super().accept_audio(audio)
+
+    async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
+        if not self.turns:
+            return await super().on_data(ten_env, data)
+        if data.get_name() == "tts_audio_end":
+            turn, err = data.get_property_int("metadata.turn_id")
+            reason, _ = data.get_property_int("reason")
+            if not err:
+                async with self.turns.lock:
+                    if turn == self.turns.latest:
+                        try:
+                            await self.turns.finish(
+                                turn, reason == TTSAudioEndReason.REQUEST_END
+                            )
+                        except Exception as exc:
+                            await self._send_error(
+                                ten_env,
+                                f"Failed to end Spectrum reply: {exc}",
+                                code=-1,
+                                error=exc,
+                            )
+                        finally:
+                            self._clear_request_context()
 
     async def send_audio_to_avatar(self, audio_data: bytes) -> None:
         """Send audio to Spatius"""
@@ -400,6 +573,12 @@ class SpatiusAvatarExtension(AsyncAvatarBaseExtension):
 
     async def interrupt_avatar(self) -> None:
         """Interrupt current Spatius avatar processing."""
+        if self.turns:
+            async with self.turns.lock:
+                self.turns.open = False
+                self.turns.listening = False
+                await self.session.interrupt()
+            return
         if self.session:
             if self.ten_env:
                 self.ten_env.log_info("[Spatius] Interrupting avatar")
