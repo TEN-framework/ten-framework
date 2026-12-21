@@ -45,6 +45,7 @@ _EXTENSIONS_WITH_CONNECTION_STATUS = frozenset(
         "azure_asr_python",
         "bytedance_llm_based_asr",
         "deepgram_asr_python",
+        "muse_asr_python",
         "qwen_asr_python",
         "smallest_asr_python",
         "rtzr_asr_python",

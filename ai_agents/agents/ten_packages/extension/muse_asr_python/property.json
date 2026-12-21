@@ -1,0 +1,9 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "finalize_timeout_ms": 2000,
+  "params": {
+    "api_key": "${env:MUSE_API_KEY|}",
+    "model": "muse-voice-transcribe-1.0"
+  }
+}
