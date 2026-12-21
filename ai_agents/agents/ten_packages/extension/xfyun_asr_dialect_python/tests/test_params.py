@@ -52,9 +52,15 @@ class FakeTenEnv:
 @pytest.mark.asyncio
 async def test_autodialect_hotwords_use_hot_word_message():
     recognition = XfyunWSRecognition(
-        app_id="app", access_key_id="key-id", access_key_secret="secret",
-        audio_timeline=None, ten_env=FakeTenEnv(),
-        config={"lang": "autodialect", "params": {"hotWord": ["椰林滩|10", "早餐|8"]}},
+        app_id="app",
+        access_key_id="key-id",
+        access_key_secret="secret",
+        audio_timeline=None,
+        ten_env=FakeTenEnv(),
+        config={
+            "lang": "autodialect",
+            "params": {"hotWord": ["椰林滩|10", "早餐|8"]},
+        },
         callback=None,
     )
     recognition.websocket = FakeWebSocket()
@@ -67,8 +73,11 @@ async def test_autodialect_hotwords_use_hot_word_message():
 @pytest.mark.asyncio
 async def test_autominor_pgs_hotwords_use_dhw_clas_with_language():
     recognition = XfyunWSRecognition(
-        app_id="app", access_key_id="key-id", access_key_secret="secret",
-        audio_timeline=None, ten_env=FakeTenEnv(),
+        app_id="app",
+        access_key_id="key-id",
+        access_key_secret="secret",
+        audio_timeline=None,
+        ten_env=FakeTenEnv(),
         config={
             "lang": "autominor_pgs",
             "recognized_language": "cn,en",
