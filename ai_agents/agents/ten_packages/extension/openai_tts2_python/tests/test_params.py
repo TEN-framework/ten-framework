@@ -590,9 +590,9 @@ def test_vendor_metadata_does_not_convert_api_key_to_authorization():
 
     metadata = extension.vendor_metadata()
 
-    assert metadata["authorization"] == ""
+    assert "authorization" not in metadata
     assert metadata["api_key"] == "test_api_key_123"
-    assert "key" not in metadata
+    assert metadata["key"] == "test_api_key_123"
 
 
 def test_vendor_metadata_returns_raw_config_authorization_header():
@@ -615,7 +615,7 @@ def test_vendor_metadata_returns_raw_config_authorization_header():
 
     assert metadata["authorization"] == "Bearer header_key"
     assert metadata["api_key"] == "test_api_key_123"
-    assert "key" not in metadata
+    assert metadata["key"] == "Bearer header_key"
 
 
 def test_to_str_masks_authorization_header():

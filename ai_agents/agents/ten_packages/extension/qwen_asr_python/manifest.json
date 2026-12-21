@@ -1,7 +1,7 @@
 {
   "type": "extension",
   "name": "qwen_asr_python",
-  "version": "0.1.4",
+  "version": "0.1.7",
   "dependencies": [
     {
       "type": "system",
@@ -82,6 +82,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            "enable_lang_filter": {
+              "type": "bool"
             },
             "context": {
               "type": "array",

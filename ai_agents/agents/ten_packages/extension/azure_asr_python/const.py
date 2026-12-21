@@ -11,10 +11,12 @@ STREAM_ID = "stream_id"
 REMOTE_USER_ID = "remote_user_id"
 MODULE_NAME_ASR = "asr"
 AZURE_LANGUAGE_ID_MODE_KEY = "SPEECH-LanguageIdMode"
-# AuthenticationFailure and BadRequest are fatal errors that should not be retried
+# Errors that a reconnect with the same key cannot fix. Forbidden (HTTP 403)
+# covers a disabled subscription and a used-up free-tier quota.
 FATAL_ERROR_CODES = [
     speechsdk.CancellationErrorCode.AuthenticationFailure,
     speechsdk.CancellationErrorCode.BadRequest,
+    speechsdk.CancellationErrorCode.Forbidden,
 ]
 # Default grace after transport disconnected before ext-level reconnect (overridable via params).
 DEFAULT_TRANSPORT_RECONNECT_GRACE_SEC = 10

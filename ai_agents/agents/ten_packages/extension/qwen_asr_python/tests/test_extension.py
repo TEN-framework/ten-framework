@@ -306,6 +306,45 @@ def test_concurrent_finalize_requests_keep_distinct_contexts():
     asyncio.run(run())
 
 
+def test_finalize_swallows_cancelled_error_while_awaiting_task_start():
+    async def run():
+        extension = connection_extension()
+        client = fake_client()
+        release_finish = asyncio.Event()
+        finish_started = asyncio.Event()
+        start_started = asyncio.Event()
+
+        async def finish_task():
+            finish_started.set()
+            await release_finish.wait()
+            client.task_ready = False
+
+        async def start_task():
+            start_started.set()
+            await asyncio.Event().wait()
+
+        client.finish_task = AsyncMock(side_effect=finish_task)
+        client.start_task = AsyncMock(side_effect=start_task)
+        extension.client = client
+        extension.connected = True
+        extension.finalize_id = "finalize-1"
+        extension.metadata = {"session_id": "session-1"}
+        extension.send_asr_finalize_end = AsyncMock()
+
+        finalize_task = asyncio.create_task(extension.finalize("session-1"))
+        await finish_started.wait()
+        release_finish.set()
+        await start_started.wait()
+
+        assert extension._task_start_task is not None
+        extension._task_start_task.cancel()
+        await finalize_task
+
+        extension.send_asr_finalize_end.assert_awaited_once()
+
+    asyncio.run(run())
+
+
 def test_finalize_does_not_hold_send_lock_while_finishing_task():
     async def run():
         extension = connection_extension()
@@ -1032,6 +1071,19 @@ def test_protocol_auth_failure_latches_fatal_recovery():
     extension._fatal_error = True
     extension._schedule_reconnect()
     assert extension._reconnect_task is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Arrearage",
+        "AccessDenied",
+        "AccessDenied.Unpurchased",
+    ],
+)
+def test_billing_and_permission_errors_are_fatal(code):
+    extension = configured_extension()
+    assert extension._is_fatal_exception(QwenProtocolError("denied", code))
 
 
 @pytest.mark.parametrize("code", ["timeout", "not_connected", "task_not_ready"])

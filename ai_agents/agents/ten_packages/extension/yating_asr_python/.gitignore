@@ -1,0 +1,2 @@
+# Locally downloaded speech fixtures must not be included in a pull request.
+tests/fixtures/local/

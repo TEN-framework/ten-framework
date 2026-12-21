@@ -406,7 +406,7 @@ class QwenASRExtension(AsyncASRBaseExtension):
             if finalize_swap_gated and self._task_start_task is not None:
                 try:
                     await self._task_start_task
-                except Exception:
+                except BaseException:
                     pass
         finally:
             if finalize_swap_gated:
@@ -1099,6 +1099,11 @@ class QwenASRExtension(AsyncASRBaseExtension):
             "invaliduri",
             "invalidurl",
             "unsupported",
+            # Billing: the account is in arrears.
+            "arrearage",
+            # Permission: the account has not activated or bought the model.
+            "accessdenied",
+            "accessdenied.unpurchased",
         }
 
     def _schedule_reconnect(self) -> None:

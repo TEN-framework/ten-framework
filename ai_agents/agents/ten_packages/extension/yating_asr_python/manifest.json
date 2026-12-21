@@ -1,0 +1,64 @@
+{
+  "type": "extension",
+  "name": "yating_asr_python",
+  "version": "0.1.0",
+  "display_name": {
+    "locales": {
+      "en-US": {"content": "Yating ASR Python Extension"},
+      "zh-TW": {"content": "雅婷即時語音辨識 Python Extension"}
+    }
+  },
+  "description": {
+    "locales": {
+      "en-US": {"content": "Streaming speech recognition using Yating ASR"},
+      "zh-TW": {"content": "串接雅婷即時語音轉文字服務"}
+    }
+  },
+  "tags": ["python", "yating", "asr"],
+  "dependencies": [
+    {"type": "system", "name": "ten_runtime_python", "version": "0.11"},
+    {"type": "system", "name": "ten_ai_base", "version": "0.7"}
+  ],
+  "api": {
+    "interface": [
+      {"import_uri": "../../system/ten_ai_base/api/asr-interface.json"}
+    ],
+    "property": {
+      "properties": {
+        "auto_connect": {"type": "bool"},
+        "dump": {"type": "bool"},
+        "dump_path": {"type": "string"},
+        "url": {"type": "string"},
+        "params": {
+          "type": "object",
+          "properties": {
+            "api_key": {"type": "string"},
+            "token_url": {"type": "string"},
+            "pipeline": {"type": "string"},
+            "language": {"type": "string"},
+            "s3_cus_model_key": {"type": "string"},
+            "chunk_size_bytes": {"type": "int32"},
+            "finalize_mode": {"type": "string"},
+            "connect_timeout_ms": {"type": "int32"},
+            "finalize_timeout_ms": {"type": "int32"},
+            "reconnect_initial_delay_ms": {"type": "int32"},
+            "reconnect_max_delay_ms": {"type": "int32"},
+            "max_reconnect_attempts": {"type": "int32"},
+            "audio_buffer_byte_limit": {"type": "int32"}
+          }
+        }
+      }
+    }
+  },
+  "scripts": {"test": "tests/bin/start"},
+  "package": {
+    "include": [
+      "manifest.json",
+      "property.json",
+      "**.py",
+      "README.md",
+      "pyproject.toml",
+      "requirements.txt"
+    ]
+  }
+}

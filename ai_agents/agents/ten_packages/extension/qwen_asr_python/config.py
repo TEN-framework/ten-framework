@@ -250,6 +250,7 @@ class QwenASRConfig(BaseModel):
             "vocabulary",
             "language_hints",
             "context",
+            "enable_lang_filter",
             "enable_multi_threshold_mode",
             "speech_noise_threshold",
         ):

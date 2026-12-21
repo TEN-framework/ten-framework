@@ -46,6 +46,9 @@ _FATAL_VENDOR_ERROR_CODES = {
     "ModelNotFound",
     "Request voice is invalid!",
     "Unauthorized",
+    # Permission: the account has not activated or bought the model.
+    "AccessDenied",
+    "AccessDenied.Unpurchased",
 }
 
 _HTTP_401_PATTERN = re.compile(r"\b401\b")
@@ -595,14 +598,21 @@ class CosyTTSExtension(AsyncTTS2BaseExtension):
         if self.config is None:
             return {}
 
+        authorization = self.config.headers.get(
+            "Authorization",
+            "",
+        ) or self.config.headers.get("authorization", "")
+        api_key = self.config.api_key
         metadata = {
             "name": self.vendor(),
+            "key": authorization or api_key,
+            "api_key": api_key,
+            "authorization": authorization,
             "url": self.config.url,
-            "api_key": self.config.api_key,
             "model": self.config.model,
             "voice": self.config.voice,
         }
-        return {key: value for key, value in metadata.items() if value}
+        return {field: value for field, value in metadata.items() if value}
 
     def _calculate_audio_duration(self, bytes_length: int) -> int:
         sample_rate = self.synthesize_audio_sample_rate()

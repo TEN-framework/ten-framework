@@ -25,22 +25,11 @@ from typing_extensions import override
 from websockets.exceptions import ConnectionClosedOK
 
 from .config import FishAudioASRConfig, redact_configured_url
+from .language_locales import map_fish_language_code
 from .websocket import FishAudioASRClient
 
 MODULE_NAME_ASR = "fish_asr"
 SUPPORTED_SAMPLE_RATES = {8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000}
-LANGUAGE_LOCALES = {
-    "en": "en-US",
-    "zh": "zh-CN",
-    "es": "es-ES",
-    "fr": "fr-FR",
-    "de": "de-DE",
-    "ja": "ja-JP",
-    "ko": "ko-KR",
-    "pt": "pt-BR",
-    "it": "it-IT",
-    "ru": "ru-RU",
-}
 
 
 class FishAudioASRExtension(AsyncASRBaseExtension):
@@ -862,20 +851,17 @@ class FishAudioASRExtension(AsyncASRBaseExtension):
                         final=final,
                         start_ms=self._session_origin_ms + start_ms,
                         duration_ms=max(0, audio_end_ms - start_ms),
-                        language=self._language_locale(language_code),
+                        language=(
+                            self.config.asr_result_language(language_code)
+                            if self.config is not None
+                            else map_fish_language_code(language_code)
+                        ),
                         words=word_results,
                         metadata=result_metadata,
                     )
                 )
             finally:
                 self.metadata = previous_metadata
-
-    @staticmethod
-    def _language_locale(language_code: str | None) -> str:
-        if not language_code:
-            return ""
-        normalized = language_code.replace("_", "-")
-        return LANGUAGE_LOCALES.get(normalized.lower(), normalized)
 
 
 # Short alias used by a few TEN extensions and integration harnesses.
