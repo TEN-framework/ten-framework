@@ -358,7 +358,9 @@ class XfyunWSRecognition:
         languages = self.config.get("recognized_language") or self.config.get(
             "language", ""
         )
-        prefixes = [part.strip().split("-", 1)[0] for part in languages.split(",")]
+        prefixes = [
+            part.strip().split("-", 1)[0] for part in languages.split(",")
+        ]
         return [prefix for prefix in prefixes if prefix]
 
     def _format_hotwords(self, value, with_language: bool) -> str:
@@ -376,8 +378,10 @@ class XfyunWSRecognition:
             if not word:
                 continue
             if with_language and "-" not in word:
-                prefix = prefixes[index] if len(prefixes) == len(items) else (
-                    prefixes[0] if prefixes else "cn"
+                prefix = (
+                    prefixes[index]
+                    if len(prefixes) == len(items)
+                    else (prefixes[0] if prefixes else "cn")
                 )
                 word = f"{prefix}-{word}"
             formatted.append(word)
