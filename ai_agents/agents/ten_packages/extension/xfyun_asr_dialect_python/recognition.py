@@ -203,6 +203,23 @@ class XfyunWSRecognition:
             "access_key_id",
             "access_key_secret",
             "host",
+            "language",
+            "reconnect_max_delay",
+            "finalize_mode",
+            "mute_pkg_duration_ms",
+            "dump",
+            "dump_path",
+            "lang",
+            "recognized_language",
+            "audio_encode",
+            "samplerate",
+            "codec",
+            "multiFuncData",
+            "use_tts",
+            "nrtMode",
+            "hotWord",
+            "hotword",
+            "dhw_clas",
         }
         params.update(
             {
@@ -243,6 +260,7 @@ class XfyunWSRecognition:
 
                 if action == "started":
                     self._log_debug("ASR service started successfully")
+                    await self._send_hotwords()
                     if self.callback:
                         await self.callback.on_open()
                 elif action == "end":
@@ -335,6 +353,59 @@ class XfyunWSRecognition:
             if self.callback:
                 await self.callback.on_error(error_msg)
             return False
+
+    def _hotword_language_prefixes(self):
+        languages = self.config.get("recognized_language") or self.config.get(
+            "language", ""
+        )
+        prefixes = [part.strip().split("-", 1)[0] for part in languages.split(",")]
+        return [prefix for prefix in prefixes if prefix]
+
+    def _format_hotwords(self, value, with_language: bool) -> str:
+        if isinstance(value, str):
+            items = value.split(",")
+        elif isinstance(value, list):
+            items = value
+        else:
+            return ""
+
+        prefixes = self._hotword_language_prefixes()
+        formatted = []
+        for index, item in enumerate(items):
+            word = str(item).split("|", 1)[0].strip()
+            if not word:
+                continue
+            if with_language and "-" not in word:
+                prefix = prefixes[index] if len(prefixes) == len(items) else (
+                    prefixes[0] if prefixes else "cn"
+                )
+                word = f"{prefix}-{word}"
+            formatted.append(word)
+        return ",".join(formatted)
+
+    async def _send_hotwords(self):
+        """Send mode-specific session hotwords after Xfyun starts the session."""
+        lang = str(self.config.get("lang", "autodialect")).lower()
+        if lang in {"autominor", "autominor_pgs"}:
+            field = "dhw_clas"
+            hotwords = self.params.get(field)
+            formatted = self._format_hotwords(hotwords, with_language=True)
+        else:
+            field = "hotWord"
+            hotwords = self.params.get(field)
+            if hotwords is None:
+                hotwords = self.params.get("hotword")
+            if hotwords is None:
+                hotwords = self.params.get("dhw_clas")
+            formatted = self._format_hotwords(hotwords, with_language=False)
+        if not formatted:
+            return
+
+        message = json.dumps(
+            {"business": {field: formatted}}, ensure_ascii=False
+        )
+        await self.websocket.send(message)
+        self._log_debug(f"Sent Xfyun session hotwords using {field}")
 
     async def send_audio_frame(self, audio_data):
         """
