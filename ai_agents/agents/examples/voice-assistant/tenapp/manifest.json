@@ -188,6 +188,12 @@
     },
     {
       "path": "../../../ten_packages/extension/fish_asr_python"
+    },
+    {
+      "path": "../../../ten_packages/extension/shisa_asr_python"
+    },
+    {
+      "path": "../../../ten_packages/extension/shisa_tts_python"
     }
   ],
   "scripts": {

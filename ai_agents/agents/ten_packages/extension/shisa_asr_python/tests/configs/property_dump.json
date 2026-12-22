@@ -1,0 +1,8 @@
+{
+  "dump": true,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:SHISA_API_KEY}",
+    "language": "en"
+  }
+}
