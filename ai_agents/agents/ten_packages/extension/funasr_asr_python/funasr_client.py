@@ -75,10 +75,11 @@ class FunASRClient:
 
     async def disconnect(self) -> None:
         """Clean up resources"""
-        self.is_connected_flag = False
-        self.model = None
-        self.audio_buffer.clear()
-        self.processed_audio_duration_ms = 0
+        async with self.processing_lock:
+            self.is_connected_flag = False
+            self.model = None
+            self.audio_buffer.clear()
+            self.processed_audio_duration_ms = 0
         if self.logger:
             self.logger.log_info("FunASR client disconnected")
 
@@ -88,37 +89,29 @@ class FunASRClient:
 
     async def send_audio(self, audio_data: bytes) -> None:
         """Add audio data to buffer and process once enough has accumulated."""
-        if not self.is_connected():
-            return
-
-        self.audio_buffer.extend(audio_data)
-
-        # Calculate buffer duration in milliseconds (16-bit PCM => 2 bytes/sample)
-        buffer_duration_ms = (
-            len(self.audio_buffer) / (self.sample_rate * 2) * 1000
-        )
-
-        if buffer_duration_ms >= self.min_audio_length_ms:
-            await self._process_audio()
-
-    async def _process_audio(self) -> None:
-        """Process accumulated audio buffer with the FunASR model."""
         async with self.processing_lock:
-            if len(self.audio_buffer) == 0:
+            if not self.is_connected():
                 return
+            self.audio_buffer.extend(audio_data)
+            duration_ms = (
+                len(self.audio_buffer) * 1000 // (2 * self.sample_rate)
+            )
+            if duration_ms >= self.min_audio_length_ms:
+                await self._process_audio()
+
+    async def _process_audio(self, *, drain: bool = False) -> None:
+        """Process one window or drain all complete samples under the caller's lock."""
+        max_samples = max(
+            1, self.max_audio_length_ms * self.sample_rate // 1000
+        )
+        while len(self.audio_buffer) >= 2:
+            # Consume the window before inference so a failed chunk cannot
+            # stall the drain or shift the timestamps of later results.
+            byte_count = min(len(self.audio_buffer) // 2, max_samples) * 2
+            audio_bytes = bytes(self.audio_buffer[:byte_count])
+            del self.audio_buffer[:byte_count]
 
             try:
-                max_samples = max(
-                    1,
-                    int(self.max_audio_length_ms / 1000 * self.sample_rate),
-                )
-                sample_count = min(len(self.audio_buffer) // 2, max_samples)
-                if sample_count == 0:
-                    return
-                byte_count = sample_count * 2
-                audio_bytes = bytes(self.audio_buffer[:byte_count])
-                del self.audio_buffer[:byte_count]
-
                 # 16-bit PCM bytes -> float32 in [-1, 1]
                 audio_np = (
                     np.frombuffer(audio_bytes, dtype=np.int16).astype(
@@ -163,6 +156,9 @@ class FunASRClient:
                 if self.on_error_callback:
                     await self.on_error_callback(str(e))
 
+            if not drain:
+                break
+
     @staticmethod
     def _extract_language(raw_text: str, result: dict) -> str:
         language = result.get("language") or result.get("lang")
@@ -173,6 +169,6 @@ class FunASRClient:
         return match.group(1) if match else ""
 
     async def finalize(self) -> None:
-        """Process any remaining audio in buffer"""
-        if len(self.audio_buffer) > 0:
-            await self._process_audio()
+        """Drain buffered PCM, keeping a split sample for the next write."""
+        async with self.processing_lock:
+            await self._process_audio(drain=True)

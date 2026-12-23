@@ -3,8 +3,9 @@
 # Licensed under the Apache License, Version 2.0.
 #
 
+import asyncio
 import os
-from datetime import datetime
+from time import monotonic
 from typing import Optional
 from typing_extensions import override
 
@@ -42,7 +43,7 @@ class FunASRExtension(AsyncASRBaseExtension):
         self.audio_dumper: Optional[Dumper] = None
         self.reconnect_manager: Optional[ReconnectManager] = None
         self.sent_user_audio_duration_ms_before_last_reset: int = 0
-        self.last_finalize_timestamp: int = 0
+        self._finalize_lock = asyncio.Lock()
 
     @override
     def vendor(self) -> str:
@@ -224,21 +225,21 @@ class FunASRExtension(AsyncASRBaseExtension):
         """Finalize recognition"""
         assert self.config is not None
 
-        self.last_finalize_timestamp = int(datetime.now().timestamp() * 1000)
-        self.ten_env.log_debug(
-            f"FunASR finalize start at {self.last_finalize_timestamp}"
-        )
-
-        try:
-            finalize_mode = self.config.finalize_mode
-            if finalize_mode == "disconnect":
-                await self._handle_finalize_disconnect()
-            elif finalize_mode == "silence":
-                await self._handle_finalize_silence()
-            else:
-                raise ValueError(f"invalid finalize mode: {finalize_mode}")
-        finally:
-            await self._finalize_end()
+        async with self._finalize_lock:
+            started = monotonic()
+            try:
+                finalize_mode = self.config.finalize_mode
+                if finalize_mode == "disconnect":
+                    await self._handle_finalize_disconnect()
+                elif finalize_mode == "silence":
+                    await self._handle_finalize_silence()
+                else:
+                    raise ValueError(f"invalid finalize mode: {finalize_mode}")
+            finally:
+                # Each chunk is final, but only the drain ends the request.
+                await self.send_asr_finalize_end()
+                latency = int((monotonic() - started) * 1000)
+                self.ten_env.log_debug(f"FunASR finalize took {latency}ms")
 
     async def _handle_finalize_disconnect(self) -> None:
         """Handle disconnect mode finalization"""
@@ -276,17 +277,6 @@ class FunASRExtension(AsyncASRBaseExtension):
                 f"Reconnection attempt failed. Status: {info}"
             )
 
-    async def _finalize_end(self) -> None:
-        """Handle finalization end logic"""
-        if self.last_finalize_timestamp != 0:
-            timestamp = int(datetime.now().timestamp() * 1000)
-            latency = timestamp - self.last_finalize_timestamp
-            self.ten_env.log_debug(
-                f"FunASR finalize end at {timestamp}, latency: {latency}ms"
-            )
-            self.last_finalize_timestamp = 0
-            await self.send_asr_finalize_end()
-
     async def _on_result(
         self,
         text: str,
@@ -321,10 +311,6 @@ class FunASRExtension(AsyncASRBaseExtension):
             )
 
             await self.send_asr_result(asr_result)
-
-            # Handle finalize end
-            if final:
-                await self._finalize_end()
 
         except Exception as e:
             self.ten_env.log_error(f"Error processing FunASR result: {e}")
