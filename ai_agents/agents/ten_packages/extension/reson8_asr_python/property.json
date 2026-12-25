@@ -1,0 +1,9 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "finalize_timeout_ms": 1000,
+  "params": {
+    "api_key": "${env:RESON8_API_KEY|}",
+    "model": "rumble-2"
+  }
+}
