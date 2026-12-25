@@ -1433,11 +1433,18 @@ class TypecastWordsTester(AsyncExtensionTester):
         )
 
 
-def run_words_tester(tester, mock_client, enable_words=True):
+# The wall-clock time a request's audio starts at, as the tests pin it.
+CLOCK_BASE_MS = 1_800_000_000_000
+
+
+def run_words_tester(tester, mock_client, enable_words=True, clock=None):
     property_json = {**TYPECAST_PROPERTY, "enable_words": enable_words}
     with patch(
         "typecast_tts_python.typecast_tts.AsyncTypecast",
         return_value=mock_client,
+    ), patch(
+        "typecast_tts_python.extension._wall_clock_ms",
+        side_effect=clock or (lambda: CLOCK_BASE_MS),
     ):
         tester.set_test_mode_single(
             "typecast_tts_python", json.dumps(property_json)
@@ -1448,9 +1455,15 @@ def run_words_tester(tester, mock_client, enable_words=True):
 
 
 def words_of(result):
+    """Words with times relative to the request's audio start."""
     return [
-        (w["word"], w["start_ms"], w["duration_ms"]) for w in result["words"]
+        (w["word"], w["start_ms"] - CLOCK_BASE_MS, w["duration_ms"])
+        for w in result["words"]
     ]
+
+
+def relative(times):
+    return [t - CLOCK_BASE_MS for t in times]
 
 
 def test_enable_words_sends_text_result_and_audio():
@@ -1485,7 +1498,7 @@ def test_enable_words_sends_text_result_and_audio():
         ("typecast.", 300, 500),
     ]
     assert result["text"] == "hello typecast."
-    assert result["start_ms"] == 0
+    assert result["start_ms"] == CLOCK_BASE_MS
     assert result["duration_ms"] == 800
     assert result["text_result_end"] is True
     assert result["metadata"]["session_id"] == "s1"
@@ -1530,7 +1543,9 @@ def test_enable_words_converts_44k_audio_to_the_stream_rate():
     audio = b"".join(tester.received_audio_chunks)
     assert abs(len(audio) - 2 * (32000 + 3200)) <= 8
     assert tester.text_results[1]["words"][1]["word"] == "world."
-    assert tester.text_results[1]["words"][1]["start_ms"] == 1000
+    assert (
+        tester.text_results[1]["words"][1]["start_ms"] == CLOCK_BASE_MS + 1000
+    )
 
 
 def test_enable_words_refuses_audio_that_is_not_16_bit():
@@ -1564,7 +1579,7 @@ def test_enable_words_offsets_later_segments_of_a_request():
     assert words_of(first) == [("hello", 0, 400)]
     assert words_of(second) == [(" ", 400, 0), ("world.", 600, 150)]
     assert first["text"] + second["text"] == "hello world."
-    assert second["start_ms"] == 400
+    assert second["start_ms"] == CLOCK_BASE_MS + 400
     assert second["duration_ms"] == 350
     assert [r["metadata"]["turn_seq_id"] for r in tester.text_results] == [
         0,
@@ -1581,7 +1596,7 @@ def test_enable_words_offsets_later_segments_of_a_request():
     assert b"".join(tester.received_audio_chunks) == pcm_1 + pcm_2
     # Frames carry the same request clock as the words: 8192-byte chunks
     # are 128 ms, and the second segment starts at 500 ms.
-    assert tester.frame_timestamps == [0, 128, 256, 384, 500, 628]
+    assert relative(tester.frame_timestamps) == [0, 128, 256, 384, 500, 628]
 
 
 class TypecastTwoRequestsTester(TypecastWordsTester):
@@ -1633,8 +1648,40 @@ def test_enable_words_frame_clock_restarts_for_each_request():
 
     # 16384 bytes per request: two 128 ms frames, each request from 0.
     assert tester.frame_request_ids == [2]
-    assert tester.frame_timestamps == [0, 128, 0, 128]
-    assert [r["words"][0]["start_ms"] for r in tester.text_results] == [0, 0]
+    assert relative(tester.frame_timestamps) == [0, 128, 0, 128]
+    assert relative(
+        [r["words"][0]["start_ms"] for r in tester.text_results]
+    ) == [0, 0]
+
+
+def test_enable_words_times_are_wall_clock_per_request():
+    # Consumers order history by these times, so they must be wall-clock times
+    # (as other TTS extensions send), not offsets from the request's start.
+    pcm = b"\x01\x00" * 8192
+    mock_client = make_mock_sdk(
+        [
+            make_timestamps_response(pcm, [("one.", 0.08, 0.1)]),
+            make_timestamps_response(pcm, [("two.", 0.0, 0.1)]),
+        ]
+    )
+    tester = TypecastTwoRequestsTester(
+        [("tts_request_1", "one."), ("tts_request_2", "two.")]
+    )
+    starts = iter([CLOCK_BASE_MS, CLOCK_BASE_MS + 5000])
+
+    run_words_tester(tester, mock_client, clock=lambda: next(starts))
+
+    first, second = tester.text_results
+    assert first["start_ms"] == CLOCK_BASE_MS + 80
+    assert first["words"][0]["start_ms"] == CLOCK_BASE_MS + 80
+    assert second["start_ms"] == CLOCK_BASE_MS + 5000
+    # Frames share the words' clock: one base per request.
+    assert tester.frame_timestamps == [
+        CLOCK_BASE_MS,
+        CLOCK_BASE_MS + 128,
+        CLOCK_BASE_MS + 5000,
+        CLOCK_BASE_MS + 5128,
+    ]
 
 
 def test_enable_words_offset_does_not_drift_across_segments():
@@ -1652,7 +1699,9 @@ def test_enable_words_offset_does_not_drift_across_segments():
 
     run_words_tester(tester, mock_client)
 
-    starts = [result["words"][-1]["start_ms"] for result in tester.text_results]
+    starts = relative(
+        [result["words"][-1]["start_ms"] for result in tester.text_results]
+    )
     assert starts == [0, 32, 64, 97, 129]
     assert len(b"".join(tester.received_audio_chunks)) == 5 * len(segment)
 
