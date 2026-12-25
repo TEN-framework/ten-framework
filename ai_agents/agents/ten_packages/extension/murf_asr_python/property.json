@@ -1,0 +1,14 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:MURF_API_KEY|}",
+    "url": "wss://in.api.murf.ai/v1/transcription/stream-input",
+    "model": "finch_indic_1.0",
+    "language": "auto",
+    "sample_rate": 16000,
+    "channels": 1,
+    "frame_duration_ms": 20,
+    "commit_mode": "vad"
+  }
+}

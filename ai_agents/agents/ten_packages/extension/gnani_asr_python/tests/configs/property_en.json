@@ -1,0 +1,7 @@
+{
+  "params": {
+    "api_key": "${env:GNANI_API_KEY|}",
+    "language_code": "en-IN",
+    "sample_rate": 16000
+  }
+}

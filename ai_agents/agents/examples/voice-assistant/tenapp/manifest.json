@@ -188,6 +188,15 @@
     },
     {
       "path": "../../../ten_packages/extension/fish_asr_python"
+    },
+    {
+      "path": "../../../ten_packages/extension/gnani_asr_python"
+    },
+    {
+      "path": "../../../ten_packages/extension/gnani_tts_python"
+    }, 
+    {
+      "path": "../../../ten_packages/extension/murf_asr_python"
     }
   ],
   "scripts": {

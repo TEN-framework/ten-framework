@@ -1,0 +1,17 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:GNANI_API_KEY|}",
+    "url": "wss://api.vachana.ai/api/v1/tts",
+    "model": "timbre-v3.0",
+    "voice": "Shivani",
+    "language": "en-IN",
+    "sample_rate": 24000,
+    "channels": 1,
+    "sample_width": 2,
+    "speed": 1.0,
+    "container": "raw",
+    "encoding": "pcm_s16le"
+  }
+}
