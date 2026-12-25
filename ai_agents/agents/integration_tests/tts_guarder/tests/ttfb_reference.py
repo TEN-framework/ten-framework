@@ -100,6 +100,12 @@ HOOKS = {
         "client",
         "wss://router.speko.dev/v1/tts/stream",
     ),
+    "blaze_tts_python": (
+        "blaze",
+        "BlazeObserver",
+        "blaze_tts",
+        "wss://api.blaze.vn/v1/audio/speech/realtime",
+    ),
 }
 
 
@@ -111,6 +117,7 @@ CONFIGS = {
     "minimax_tts_websocket_duplex": ("MinimaxTTSWebsocketDuplexConfig", "url"),
     "soul_tts_python": ("SoulTTSWebsocketConfig", "url"),
     "speko_tts2_python": ("SpekoTTS2Config", "base_url"),
+    "blaze_tts_python": ("BlazeTTSConfig", "url"),
 }
 
 

@@ -1,0 +1,7 @@
+{
+  "params": {
+    "api_key": "${env:BLAZE_API_KEY|}",
+    "model": "blaze-stt-1.5-realtime",
+    "language": "vi"
+  }
+}

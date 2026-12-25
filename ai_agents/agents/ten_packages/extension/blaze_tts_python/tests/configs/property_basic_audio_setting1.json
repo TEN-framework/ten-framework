@@ -1,0 +1,11 @@
+{
+  "dump": true,
+  "dump_path": "/tmp/blaze_tts_guarder",
+  "params": {
+    "api_key": "${env:BLAZE_API_KEY|}",
+    "model": "blaze-tts-2-realtime",
+    "voice": "US-Female-AudreyClaire",
+    "language": "en",
+    "sample_rate": 16000
+  }
+}

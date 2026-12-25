@@ -51,10 +51,31 @@ CASES = [
         {"params": {"api_key": "k", "base_url": "http://127.0.0.1:8080"}},
         "ws://127.0.0.1:8080/v1/tts/stream",
     ),
+    (
+        "blaze_tts_python",
+        {"url": "wss://top.test/ws", "params": {"api_key": "k"}},
+        "wss://top.test/ws",
+    ),
+    (
+        "blaze_tts_python",
+        {
+            "url": "wss://top.test/ws",
+            "params": {"api_key": "k", "url": "wss://nested.test/ws"},
+        },
+        "wss://nested.test/ws",
+    ),
+    (
+        "blaze_tts_python",
+        {"params": {"api_key": "k", "base_url": "https://r.test/edge/"}},
+        "wss://r.test/edge/v1/audio/speech/realtime",
+    ),
 ]
 
 # Normalization of these extensions also validates a required credential.
-MINIMAL_CONFIGS = {"speko_tts2_python": {"params": {"api_key": "k"}}}
+MINIMAL_CONFIGS = {
+    "speko_tts2_python": {"params": {"api_key": "k"}},
+    "blaze_tts_python": {"params": {"api_key": "k"}},
+}
 
 
 @pytest.mark.parametrize("vendor,config,expected", CASES)
