@@ -1,0 +1,11 @@
+{
+  "dump": true,
+  "dump_path": "./dump/",
+  "params": {
+    "api_key": "${env:SPERO_API_KEY|}",
+    "base_url": "wss://api.spero.audio/v1/audio/stream",
+    "model": "odesa-1-pro",
+    "language": "en",
+    "sample_rate": 16000
+  }
+}
