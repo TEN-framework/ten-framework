@@ -1,0 +1,11 @@
+{
+  "dump": true,
+  "dump_path": "./tests/dump_output/",
+  "params": {
+    "api_key": "${env:YOOB_API_KEY}",
+    "base_url": "wss://tts-api.yoob.com/v1/audio/transcriptions/stream",
+    "model": "yoob-asr-turbo-v1",
+    "language": "en",
+    "sample_rate": 16000
+  }
+}
