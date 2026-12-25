@@ -8,6 +8,7 @@ import wave
 import json
 import threading
 from datetime import datetime, timedelta
+from importlib.metadata import version
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -160,24 +161,18 @@ def test_real_flush_at_emission_boundaries_recovers(
             body, _ = data.get_property_to_json()
             payload = json.loads(body)
             if extension.current_request_id == "first" and not waiting.is_set():
+                # Default TEN data sends return without suspending after delivery.
                 if (
-                    (
-                        phase in ("start", "start_sent")
-                        and data.get_name() == "tts_audio_start"
-                    )
+                    (phase == "start" and data.get_name() == "tts_audio_start")
                     or (phase == "end" and data.get_name() == "tts_audio_end")
                     or (
-                        phase == "ttfb"
+                        phase in ("ttfb", "start_sent")
                         and data.get_name() == "metrics"
                         and extension.request_ts is not None
                     )
                 ):
-                    if phase == "start_sent":
-                        events.append((data.get_name(), payload))
                     waiting.set()
                     await release.wait()
-                    if phase == "start_sent":
-                        return
             if data.get_name() != "metrics":
                 events.append((data.get_name(), payload))
 
@@ -324,7 +319,11 @@ def test_real_flush_at_emission_boundaries_recovers(
                     assert end["request_event_interval_ms"] == (
                         275
                         if terminal
-                        else 400 if phase == "next_byte" else 125
+                        else (
+                            400
+                            if phase == "next_byte"
+                            else 0 if phase == "start" else 125
+                        )
                     )
                 prefix.append("tts_flush_end")
                 assert [name for name, _ in events] == prefix
@@ -845,7 +844,9 @@ def test_client_preserves_sdk_headers_and_adds_ten_user_agent():
         assert len(headers) == 2
         for request_headers in headers:
             user_agent = request_headers["User-Agent"]
-            assert user_agent.startswith("typecast-python/0.3.15 ")
+            assert user_agent.startswith(
+                f"typecast-python/{version('typecast-python')} "
+            )
             assert " Python/" in user_agent
             assert "mode=async; base=custom; transport=rest" in user_agent
             assert user_agent.endswith(" ten-framework")

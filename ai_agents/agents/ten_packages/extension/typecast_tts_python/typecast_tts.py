@@ -129,7 +129,7 @@ class TypecastTTSClient(AsyncTTS2HttpClient):
         self._words_request_id: str | None = None
         self._words_audio_bytes = 0
 
-        ten_env.log_info(f"TypecastTTS initialized with URL: {self.config.url}")
+        ten_env.log_info("TypecastTTS initialized")
 
     async def _ensure_client(self) -> AsyncTypecast:
         if self._client is None:
