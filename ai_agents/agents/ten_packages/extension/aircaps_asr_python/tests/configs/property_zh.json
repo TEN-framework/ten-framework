@@ -1,0 +1,7 @@
+{
+  "params": {
+    "api_key": "${env:AIRCAPS_API_KEY}",
+    "model": "aircaps-live-1",
+    "language": "zh"
+  }
+}

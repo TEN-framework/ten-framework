@@ -42,6 +42,7 @@ RECONNECTION_STATUS_TIMEOUT_SECONDS = 45
 # Extensions that report connection_status_changed via ten_ai_base.
 _EXTENSIONS_WITH_CONNECTION_STATUS = frozenset(
     {
+        "aircaps_asr_python",
         "azure_asr_python",
         "bytedance_llm_based_asr",
         "deepgram_asr_python",
