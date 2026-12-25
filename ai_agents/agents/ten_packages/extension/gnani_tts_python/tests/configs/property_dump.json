@@ -1,0 +1,10 @@
+{
+  "dump": true,
+  "dump_path": "./tests/dump_output",
+  "params": {
+    "api_key": "${env:GNANI_API_KEY|}",
+    "voice": "Shivani",
+    "language": "en-IN",
+    "sample_rate": 24000
+  }
+}

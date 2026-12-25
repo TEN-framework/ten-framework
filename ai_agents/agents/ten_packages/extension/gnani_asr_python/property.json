@@ -1,0 +1,12 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:GNANI_API_KEY|}",
+    "url": "wss://api.vachana.ai/stt/v3/stream",
+    "model": "prisma-v3.0",
+    "language_code": "en-IN",
+    "sample_rate": 16000,
+    "output_format": "transcribe"
+  }
+}
