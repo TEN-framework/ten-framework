@@ -51,6 +51,26 @@ CASES = [
         {"params": {"api_key": "k", "base_url": "http://127.0.0.1:8080"}},
         "ws://127.0.0.1:8080/v1/tts/stream",
     ),
+    (
+        "aniwaffle_tts_python",
+        {"url": "wss://top.test/ws", "params": {"url": "wss://nested.test/ws"}},
+        "wss://top.test/ws",
+    ),
+    (
+        "aniwaffle_tts_python",
+        {
+            "params": {
+                "url": "${env:TTFB_ENDPOINT|}",
+                "base_url": "https://base.test",
+            }
+        },
+        "wss://env.test/ws",
+    ),
+    (
+        "aniwaffle_tts_python",
+        {"params": {"base_url": "https://base.test/"}},
+        "wss://base.test/v1/tts/stream",
+    ),
 ]
 
 # Normalization of these extensions also validates a required credential.

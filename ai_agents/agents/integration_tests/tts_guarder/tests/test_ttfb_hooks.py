@@ -1,4 +1,4 @@
-"""Deterministic wire fixtures for the first-batch TTFB modes and Speko."""
+"""Deterministic wire fixtures for the first-batch TTFB modes, Speko and Aniwaffle."""
 
 import gzip
 import json
@@ -12,6 +12,7 @@ from .ttfb_hooks.bytedance_duplex import ByteDanceDuplexObserver
 from .ttfb_hooks.minimax import MiniMaxObserver
 from .ttfb_hooks.soul import SoulObserver
 from .ttfb_hooks.speko import SpekoObserver
+from .ttfb_hooks.aniwaffle import AniwaffleObserver
 from .test_soul_ttfb_reference import gateway_frame
 
 
@@ -46,6 +47,10 @@ def wire(mode, context, audio=False, empty=False):
         if audio:
             return pcm
         return json.dumps({"type": "input.append", "text": text})
+    if mode == "aniwaffle":
+        if audio:
+            return json.dumps({"event": "audio", "audio": "" if empty else "AQA="})
+        return json.dumps({"event": "text", "text": text})
     if mode == "bytedance-duplex":
         return duplex(
             352 if audio else 200,
@@ -88,6 +93,7 @@ def wire(mode, context, audio=False, empty=False):
         ("minimax-duplex", MiniMaxObserver),
         ("soul", SoulObserver),
         ("speko", SpekoObserver),
+        ("aniwaffle", AniwaffleObserver),
     ],
 )
 def test_hook_times_only_first_text_and_nonempty_audio(
@@ -150,6 +156,7 @@ def test_context_does_not_cross_requests(monkeypatch, mode, observer_class):
         ("minimax-duplex", "minimax_tts_websocket_duplex", "minimax_tts"),
         ("soul", "soul_tts_python", "soul_tts"),
         ("speko", "speko_tts2_python", "client"),
+        ("aniwaffle", "aniwaffle_tts_python", "aniwaffle_tts"),
     ],
 )
 def test_hook_installs_on_transport_and_restores(
@@ -248,6 +255,7 @@ async def _transport_scenario(monkeypatch, mode, extension, filename):
         ("minimax-duplex", MiniMaxObserver),
         ("soul", SoulObserver),
         ("speko", SpekoObserver),
+        ("aniwaffle", AniwaffleObserver),
     ],
 )
 def test_hook_defers_decode_and_retains_first_audio_arrival(
@@ -357,3 +365,66 @@ def test_speko_old_connection_audio_cannot_complete_new_request(monkeypatch):
     now[0] = 20_000_000
     connection.observe_receive(wire("speko", "new", audio=True))
     assert reference.elapsed_ms("new") == 20
+
+
+def test_aniwaffle_hook_ignores_control_events(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("tests.ttfb_hooks.base.time.monotonic_ns", lambda: now[0])
+    reference = TTFBReference()
+    observer = AniwaffleObserver(reference)
+    reference.begin_request("request")
+    for event in (
+        {"event": "start", "request": {"voice_id": "v"}},
+        {"event": "text", "text": " \n\t"},
+        {"event": "flush"},
+        {"event": "stop"},
+    ):
+        observer.observe_send(json.dumps(event))
+    now[0] = 10_000_000
+    observer.observe_send(wire("aniwaffle", "request"))
+    observer.observe_send(json.dumps({"event": "flush"}))
+    now[0] = 30_000_000
+    observer.observe_receive(json.dumps({"event": "usage", "usage": {}}))
+    observer.observe_receive(json.dumps({"event": "error", "code": "x"}))
+    observer.observe_receive(b"")
+    assert reference.elapsed_ms("request") is None
+    now[0] = 45_000_000
+    observer.observe_receive(wire("aniwaffle", "request", audio=True))
+    observer.observe_receive(json.dumps({"event": "finish", "reason": "stop"}))
+    assert reference.elapsed_ms("request") == 35
+
+
+def test_aniwaffle_old_connection_audio_cannot_complete_new_request(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("tests.ttfb_hooks.base.time.monotonic_ns", lambda: now[0])
+    reference = TTFBReference()
+    old_connection = AniwaffleObserver(reference)
+    reference.begin_request("old")
+    old_connection.observe_send(wire("aniwaffle", "old"))
+    reference.begin_request("new")
+    connection = AniwaffleObserver(reference)
+    connection.observe_send(wire("aniwaffle", "new"))
+    now[0] = 10_000_000
+    old_connection.observe_receive(wire("aniwaffle", "old", audio=True))
+    assert reference.elapsed_ms("new") is None
+    now[0] = 20_000_000
+    connection.observe_receive(wire("aniwaffle", "new", audio=True))
+    assert reference.elapsed_ms("new") == 20
+
+
+def test_aniwaffle_audio_starts_with_the_first_whole_frame(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("tests.ttfb_hooks.base.time.monotonic_ns", lambda: now[0])
+    reference = TTFBReference()
+    for request, channels, arrivals in (("mono", 1, 2), ("stereo", 2, 4)):
+        observer = AniwaffleObserver(reference)
+        reference.begin_request(request)
+        sent = now[0]
+        observer.observe_send(wire("aniwaffle", request))
+        for _ in range(arrivals):
+            assert reference.elapsed_ms(request) is None
+            now[0] += 10_000_000
+            observer.observe_receive(
+                json.dumps({"event": "audio", "audio": "AQ==", "channels": channels})
+            )
+        assert reference.elapsed_ms(request) == (now[0] - sent) / 1_000_000

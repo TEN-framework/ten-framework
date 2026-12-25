@@ -1,0 +1,8 @@
+{
+  "dump": true,
+  "dump_path": "/tmp/aniwaffle_tts_guarder",
+  "params": {
+    "api_key": "${env:ANIWAFFLE_API_KEY|}",
+    "sample_rate": 48000
+  }
+}
