@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import websockets
+from websockets.exceptions import ConnectionClosed
 
 from .config import MurfASRConfig
 
@@ -89,14 +90,18 @@ class MurfASRClient:
             raise MurfASRError(str(exc)) from exc
 
     async def send_audio(self, audio: bytes) -> None:
-        if self.ws is None:
-            raise MurfASRError("Murf STT connection is not ready")
-        await self.ws.send(audio)
+        await self._send(audio)
 
     async def send_control(self, control: dict[str, Any]) -> None:
+        await self._send(json.dumps(control))
+
+    async def _send(self, data: bytes | str) -> None:
         if self.ws is None:
             raise MurfASRError("Murf STT connection is not ready")
-        await self.ws.send(json.dumps(control))
+        try:
+            await self.ws.send(data)
+        except (ConnectionClosed, OSError) as exc:
+            raise MurfASRError(str(exc)) from exc
 
     async def recv(self) -> dict[str, Any]:
         if self.ws is None:
