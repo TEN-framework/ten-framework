@@ -1,0 +1,90 @@
+{
+  "api": {
+    "interface": [
+      {
+        "import_uri": "../../system/ten_ai_base/api/tts-interface.json"
+      }
+    ],
+    "property": {
+      "properties": {
+        "dump": {
+          "type": "bool"
+        },
+        "dump_path": {
+          "type": "string"
+        },
+        "params": {
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "extra_payload": {
+              "properties": {},
+              "type": "object"
+            },
+            "model": {
+              "type": "string"
+            },
+            "poll_attempts": {
+              "type": "int32"
+            },
+            "poll_interval_secs": {
+              "type": "float64"
+            },
+            "sample_rate": {
+              "type": "int32"
+            },
+            "speed": {
+              "type": "float64"
+            },
+            "temperature": {
+              "type": "float64"
+            },
+            "timeout_secs": {
+              "type": "float64"
+            },
+            "timestamp_type": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    }
+  },
+  "dependencies": [
+    {
+      "name": "ten_runtime_python",
+      "type": "system",
+      "version": "0.11"
+    },
+    {
+      "name": "ten_ai_base",
+      "type": "system",
+      "version": "0.7"
+    }
+  ],
+  "name": "gmicloud_tts_python",
+  "package": {
+    "include": [
+      "manifest.json",
+      "property.json",
+      "BUILD.gn",
+      "**.tent",
+      "**.py",
+      "README.md",
+      "LICENSE",
+      "CHANGELOG.md",
+      "pyproject.toml",
+      "requirements.txt"
+    ]
+  },
+  "type": "extension",
+  "version": "0.1.0"
+}

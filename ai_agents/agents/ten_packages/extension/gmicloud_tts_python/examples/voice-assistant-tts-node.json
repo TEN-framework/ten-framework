@@ -1,0 +1,16 @@
+{
+  "addon": "gmicloud_tts_python",
+  "extension_group": "tts",
+  "name": "tts",
+  "property": {
+    "dump": false,
+    "params": {
+      "api_key": "${env:GMI_CLOUD_API_KEY}",
+      "model": "inworld-tts-2",
+      "sample_rate": 48000,
+      "speed": 1.0,
+      "voice": "Dennis"
+    }
+  },
+  "type": "extension"
+}

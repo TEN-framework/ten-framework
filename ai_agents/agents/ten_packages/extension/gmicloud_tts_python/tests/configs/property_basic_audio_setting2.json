@@ -1,0 +1,11 @@
+{
+  "dump": true,
+  "dump_path": "./tests/keep_dump_output/",
+  "params": {
+    "api_key": "${env:GMI_CLOUD_API_KEY}",
+    "model": "inworld-tts-2",
+    "sample_rate": 24000,
+    "speed": 1.0,
+    "voice": "Dennis"
+  }
+}

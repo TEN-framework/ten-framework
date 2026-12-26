@@ -1,0 +1,8 @@
+{
+  "params": {
+    "api_key": "",
+    "model": "inworld-tts-2",
+    "voice": "Dennis",
+    "sample_rate": 48000
+  }
+}
