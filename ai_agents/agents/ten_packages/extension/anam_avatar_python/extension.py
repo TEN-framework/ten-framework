@@ -26,6 +26,14 @@ from dataclasses import dataclass
 ERROR_CODE_CONFIG_VALIDATION_ERROR = -1012
 
 
+class TtsEndMarker:
+    """End of an utterance, queued behind its audio.
+
+    voice_end goes out when this reaches the front of the queue, never
+    ahead of frames still waiting to be sent.
+    """
+
+
 @dataclass
 class AnamAvatarConfig(BaseConfig):
     agora_appid: str = ""
@@ -144,11 +152,18 @@ class AnamAvatarExtension(AsyncExtension):
 
     async def _loop_input_audio_sender(self, _: AsyncTenEnv):
         while self._audio_processing_enabled:
-            # Unpack buffer and actual sample rate from queue
-            audio_frame, actual_sample_rate = await self.input_audio_queue.get()
+            item = await self.input_audio_queue.get()
 
             # Wait for recorder to be ready
             await self._wait_for_recorder_ready()
+
+            if isinstance(item, TtsEndMarker):
+                if self.recorder is not None and self.recorder.ws_connected():
+                    await self.recorder.send_voice_end()
+                continue
+
+            # Unpack buffer and actual sample rate from queue
+            audio_frame, actual_sample_rate = item
 
             if self.recorder is not None and self.recorder.ws_connected():
                 try:
@@ -227,7 +242,7 @@ class AnamAvatarExtension(AsyncExtension):
         self.ten_env.log_info("Handling interrupt")
         await self._clear_audio_queue()
 
-        # Send interrupt command
+        # Send voice_end for the cancelled utterance, then voice_interrupt
         if self.recorder and self.recorder.ws_connected():
             success = await self.recorder.interrupt()
             if success:
@@ -236,6 +251,9 @@ class AnamAvatarExtension(AsyncExtension):
                 )
             else:
                 self.ten_env.log_error("Failed to send voice_interrupt command")
+        elif self.recorder:
+            # Nothing reaches Anam, but the utterance is just as cancelled.
+            self.recorder.clear_segment()
 
         self.ten_env.log_info("Interrupt handling completed")
 
@@ -315,17 +333,14 @@ class AnamAvatarExtension(AsyncExtension):
                     f"request_id={request_id}, reason={reason}"
                 )
 
-                # reason=1 means TTS generation complete (all audio sent to avatar)
+                # reason=1 means TTS generation complete. Its audio may still
+                # be queued, so voice_end is queued behind it rather than sent
+                # now, where it would overtake the end of the utterance.
                 if reason == 1:
                     ten_env.log_info(
-                        "[ANAM_TTS_END] TTS complete - sending voice_end to Anam"
+                        "[ANAM_TTS_END] TTS complete - queueing voice_end"
                     )
-                    if self.recorder and self.recorder.ws_connected():
-                        await self.recorder.send_voice_end()
-                    else:
-                        ten_env.log_warn(
-                            "[ANAM_TTS_END] Recorder not ready, cannot send voice_end"
-                        )
+                    self.input_audio_queue.put_nowait(TtsEndMarker())
 
     async def on_audio_frame(
         self, ten_env: AsyncTenEnv, audio_frame: AudioFrame

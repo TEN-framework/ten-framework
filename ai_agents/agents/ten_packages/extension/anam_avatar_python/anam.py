@@ -96,6 +96,26 @@ class AgoraAnamRecorder:
         self._connection_lock = (
             asyncio.Lock()
         )  # Prevent concurrent session creation
+        # The utterance the `voice` frames now going out belong to: minted on
+        # its first frame, repeated on every later one, and closed by the
+        # `voice_end` that carries the same id. Lets Anam tell "more of what
+        # is playing" from "a new utterance to play after it".
+        self._segment_id: str | None = None
+
+    def _current_segment_id(self) -> str:
+        """The open segment's id, opening one if none is open."""
+        if self._segment_id is None:
+            self._segment_id = uuid.uuid4().hex
+        return self._segment_id
+
+    def clear_segment(self) -> None:
+        """Abandon the open segment, whether or not Anam was told.
+
+        An interrupt with the socket down sends nothing, but the utterance is
+        just as cancelled; without this the audio that replaces it would
+        reuse the cancelled id.
+        """
+        self._segment_id = None
 
     def _validate_config(self, app_id: str, api_key: str, avatar_id: str):
         """Validate required configuration parameters."""
@@ -645,7 +665,14 @@ class AgoraAnamRecorder:
                 break
 
     async def interrupt(self) -> bool:
-        """Send voice_interrupt command to the service."""
+        """Send voice_end for the cancelled segment, then voice_interrupt.
+
+        The segment is cleared before either send, so audio sent meanwhile
+        opens a new one. With no segment open the voice_end has no
+        segment_id, since there is nothing for it to close.
+        """
+        cancelled = self._segment_id
+        self.clear_segment()
         if self.websocket is None:
             self.ten_env.log_error(
                 "Cannot send interrupt: WebSocket not connected"
@@ -656,6 +683,11 @@ class AgoraAnamRecorder:
         if self._speak_end_timer_task and not self._speak_end_timer_task.done():
             self._speak_end_timer_task.cancel()
             self._speak_end_timer_task = None
+
+        voice_end = {"command": "voice_end", "event_id": str(uuid.uuid4())}
+        if cancelled is not None:
+            voice_end["segment_id"] = cancelled
+        await self._send_message(voice_end)
 
         interrupt_msg = {
             "command": "voice_interrupt",
@@ -675,20 +707,29 @@ class AgoraAnamRecorder:
 
     async def send_voice_end(self) -> bool:
         """
-        Send voice_end message to Anam immediately.
-        Called when tts_audio_end (reason=1) is received, indicating TTS generation complete.
+        Send voice_end, closing the open segment.
+
+        Called from the audio queue once the utterance's last frame has been
+        sent, so it can never overtake audio still waiting to go out.
         """
         # Cancel any pending debounce timer
         if self._speak_end_timer_task and not self._speak_end_timer_task.done():
             self._speak_end_timer_task.cancel()
             self._speak_end_timer_task = None
 
-        end_message = {"command": "voice_end", "event_id": str(uuid.uuid4())}
+        end_message = {
+            "command": "voice_end",
+            "event_id": str(uuid.uuid4()),
+            "segment_id": self._current_segment_id(),
+        }
+        # Dropped whether or not the send lands: the utterance is over either
+        # way, and reusing its id would merge it with the next one.
+        self._segment_id = None
         success = await self._send_message(end_message)
 
         if success:
             self.ten_env.log_info(
-                "[ANAM] Sent voice_end (triggered by tts_audio_end reason=1)"
+                "[ANAM] Sent voice_end (queued behind the utterance's audio)"
             )
         else:
             self.ten_env.log_error("Failed to send voice_end message")
@@ -726,6 +767,7 @@ class AgoraAnamRecorder:
             "sample_rate": sample_rate,  # Use snake_case per Anam API spec
             "encoding": "PCM16",
             "event_id": event_id,
+            "segment_id": self._current_segment_id(),
         }
 
         success = await self._send_message(msg)
