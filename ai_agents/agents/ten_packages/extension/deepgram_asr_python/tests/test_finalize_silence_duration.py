@@ -1,26 +1,27 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from ..extension import DeepgramASRExtension
 
 
-@pytest.mark.asyncio
-async def test_mute_finalize_reports_injected_silence_duration():
-    extension = DeepgramASRExtension("test_deepgram")
-    extension.ten_env = MagicMock()
-    extension.config = MagicMock(
-        mute_pkg_duration_ms=1000, params={"sample_rate": 16000}
-    )
-    extension.recognition = MagicMock()
-    extension.recognition.send_audio_frame = AsyncMock()
-    extension.audio_timeline = MagicMock()
-    extension.set_finalize_silence_duration_ms = MagicMock()
+def test_mute_finalize_reports_injected_silence_duration() -> None:
+    async def run() -> None:
+        extension = DeepgramASRExtension("test_deepgram")
+        extension.ten_env = MagicMock()
+        extension.config = MagicMock(
+            mute_pkg_duration_ms=1000, params={"sample_rate": 16000}
+        )
+        extension.recognition = MagicMock()
+        extension.recognition.send_audio_frame = AsyncMock()
+        extension.audio_timeline = MagicMock()
+        extension.set_finalize_silence_duration_ms = MagicMock()
 
-    await extension._handle_finalize_mute_pkg()
+        await extension._handle_finalize_mute_pkg()
 
-    extension.set_finalize_silence_duration_ms.assert_called_once_with(1000)
-    extension.recognition.send_audio_frame.assert_awaited_once_with(
-        b"\x00" * 32000
-    )
-    extension.audio_timeline.add_silence_audio.assert_called_once_with(1000)
+        extension.set_finalize_silence_duration_ms.assert_called_once_with(1000)
+        extension.recognition.send_audio_frame.assert_awaited_once_with(
+            b"\x00" * 32000
+        )
+        extension.audio_timeline.add_silence_audio.assert_called_once_with(1000)
+
+    asyncio.run(run())
