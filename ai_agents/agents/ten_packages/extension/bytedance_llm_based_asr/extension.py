@@ -552,13 +552,15 @@ class BytedanceASRLLMExtension(AsyncASRBaseExtension):
                     f"Finalize start at {self.last_finalize_timestamp}"
                 )
 
+                silence_duration_ms = (
+                    self.config.get_mute_pkg_duration_ms() if self.config else 0
+                )
+                self.set_finalize_silence_duration_ms(silence_duration_ms)
                 await client.finalize()
 
                 # Record silence audio in timeline (client sends silence data)
                 if self.config:
-                    self.audio_timeline.add_silence_audio(
-                        self.config.get_mute_pkg_duration_ms()
-                    )
+                    self.audio_timeline.add_silence_audio(silence_duration_ms)
             except Exception as e:
                 self.ten_env.log_error(f"Error finalizing session: {e}")
                 finalize_error = e
