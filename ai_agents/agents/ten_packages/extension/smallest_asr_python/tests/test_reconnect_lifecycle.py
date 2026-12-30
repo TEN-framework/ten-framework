@@ -8,10 +8,13 @@ from ten_ai_base.asr import AsyncASRBaseExtension
 
 from ..extension import SmallestASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def make_extension() -> SmallestASRExtension:
     extension = SmallestASRExtension("smallest_asr_python")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.send_asr_error = AsyncMock()  # type: ignore[method-assign]
     extension.on_disconnected = AsyncMock()  # type: ignore[method-assign]
     return extension

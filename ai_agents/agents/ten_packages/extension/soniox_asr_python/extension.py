@@ -556,15 +556,26 @@ class SonioxASRExtension(AsyncASRBaseExtension):
     async def _real_finalize(
         self, silence_duration_ms: int | None = None
     ) -> None:
-        # Send silence packets if enabled for DEFAULT mode
+        if silence_duration_ms is None:
+            silence_duration_ms = 0
+
+        # Send silence packets if enabled for DEFAULT mode. The trailing silence
+        # parameter is a vendor command value, while this packet is actual PCM.
+        sent_silence_duration_ms = 0
         if self.config.default_finalize_send_silence:
             sent_silence_duration_ms = (
                 self.config.default_finalize_silence_duration_ms
             )
+        trailing_silence_duration_ms = (
+            silence_duration_ms + sent_silence_duration_ms
+        )
+
+        # Set this before any awaited vendor write so a concurrent result carries
+        # the actual injected PCM duration for this finalize.
+        self.set_finalize_silence_duration_ms(sent_silence_duration_ms)
+
+        if sent_silence_duration_ms:
             await self._send_silence_packets(sent_silence_duration_ms)
-            if silence_duration_ms is None:
-                silence_duration_ms = 0
-            silence_duration_ms += sent_silence_duration_ms
 
         # Create rotation callback if dump rotation is enabled
         callback = None
@@ -593,12 +604,12 @@ class SonioxASRExtension(AsyncASRBaseExtension):
             callback = rotate_callback
 
         self.ten_env.log_info(
-            f"vendor_cmd: finalize, silence_duration_ms: {silence_duration_ms}",
+            f"vendor_cmd: finalize, silence_duration_ms: {trailing_silence_duration_ms}",
             category=LOG_CATEGORY_VENDOR,
         )
         if self.websocket:
             await self.websocket.finalize(
-                silence_duration_ms, before_send_callback=callback
+                trailing_silence_duration_ms, before_send_callback=callback
             )
 
     async def _real_finalize_by_mute_pkg(self) -> None:
@@ -607,6 +618,7 @@ class SonioxASRExtension(AsyncASRBaseExtension):
             category=LOG_CATEGORY_VENDOR,
         )
 
+        self.set_finalize_silence_duration_ms(self.config.mute_pkg_duration_ms)
         await self._send_silence_packets(self.config.mute_pkg_duration_ms)
 
         # No need to do stats.

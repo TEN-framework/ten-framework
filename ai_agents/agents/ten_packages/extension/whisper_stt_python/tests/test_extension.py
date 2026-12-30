@@ -5,6 +5,7 @@
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
 from whisper_stt_python.extension import WhisperSTTExtension
 from whisper_stt_python.config import WhisperSTTConfig
 
@@ -24,6 +25,7 @@ def mock_ten_env():
     env.log_debug = MagicMock()
     env.log_warn = MagicMock()
     env.get_property_to_json = AsyncMock(return_value=('{"params": {}}', None))
+    configure_mock_ten_env_for_asr_on_init(env)
     return env
 
 

@@ -17,6 +17,8 @@ from ..const import AGENT_TEXT_MAX_CHUNK_CHARS
 from ..extension import SonioxASRExtension
 from ..websocket import SonioxWebsocketClient
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_parse_agent_text_update():
     params = {
@@ -82,6 +84,7 @@ async def test_extension_forwards_agent_text_when_connected(
     ext.websocket = MagicMock()
     ext.websocket.send_agent_text = AsyncMock()
     ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ten_env)
     ten_env.log_warn = MagicMock()
     ten_env.log_debug = MagicMock()
 

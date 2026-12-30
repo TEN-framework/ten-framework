@@ -14,11 +14,14 @@ from ten_ai_base.message import ModuleErrorCode
 
 from ..extension import SonioxASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 @pytest.mark.asyncio
 async def test_handle_error_preserves_request_id_in_log_and_metadata():
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.send_asr_error = AsyncMock()
 
     request_id = "3d37a3bd-5078-47ee-a369-b204e3bbedda"

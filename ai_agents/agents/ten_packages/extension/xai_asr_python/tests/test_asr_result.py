@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 from xai_asr_python.config import XAIASRConfig
 from xai_asr_python.extension import XAIASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class FakeTimeline:
     def get_audio_duration_before_time(self, value: int) -> int:
@@ -14,6 +16,7 @@ def test_asr_result_shape():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.audio_timeline = FakeTimeline()
         extension.config = XAIASRConfig(
             params={"api_key": "xai-test-key", "language": "en"}
@@ -54,6 +57,7 @@ def test_partial_final_mapping_sets_locked():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.audio_timeline = FakeTimeline()
         extension.config = XAIASRConfig(
             params={"api_key": "xai-test-key", "language": "en"}

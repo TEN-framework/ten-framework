@@ -308,6 +308,7 @@ class DeepgramASRExtension(
             silence_duration = mute_pkg_duration_ms / 1000.0
             silence_samples = int(sample_rate * silence_duration)
             silence_data = b"\x00" * (silence_samples * 2)  # 16-bit samples
+            self.set_finalize_silence_duration_ms(mute_pkg_duration_ms)
             self.audio_timeline.add_silence_audio(mute_pkg_duration_ms)
             await self.recognition.send_audio_frame(silence_data)
             self.ten_env.log_debug("Deepgram finalize mute package sent")

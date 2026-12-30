@@ -14,10 +14,13 @@ from ..config import FinalizeReconnectMode, SonioxASRConfig
 from ..extension import SonioxASRExtension
 from ..reconnect_manager import ReconnectManager
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def make_extension() -> SonioxASRExtension:
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.ten_env.send_data = AsyncMock()
     ext.config = SonioxASRConfig(params={"api_key": "fake_key"})
     ext.send_asr_error = AsyncMock()

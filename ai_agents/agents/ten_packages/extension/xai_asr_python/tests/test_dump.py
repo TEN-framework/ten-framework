@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 from ten_ai_base.dumper import Dumper
 from xai_asr_python.extension import XAIASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class FakeFrame:
     def __init__(self, payload: bytes):
@@ -21,6 +23,7 @@ def test_send_audio_writes_dump_and_vendor_stream(tmp_path):
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         dump_path = Path(tmp_path) / "dump.pcm"
         extension.audio_dumper = Dumper(str(dump_path))
         await extension.audio_dumper.start()

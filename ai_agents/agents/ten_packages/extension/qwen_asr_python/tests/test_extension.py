@@ -15,6 +15,8 @@ from qwen_asr_python.config import QwenASRConfig
 from qwen_asr_python.extension import QwenASRExtension
 from qwen_asr_python.client import QwenProtocolError
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class FakeTimeline:
     total_user_audio_duration = 0
@@ -34,6 +36,7 @@ class FakeTimeline:
 def configured_extension():
     extension = QwenASRExtension("qwen_asr_python")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.audio_timeline = FakeTimeline()
     extension.config = QwenASRConfig(
         language="zh-CN",
@@ -1581,9 +1584,6 @@ def test_emitted_result_language_with_nested_language_config(
 ):
     async def run():
         extension = configured_extension()
-        extension.ten_env.get_property_bool = AsyncMock(
-            return_value=(False, None)
-        )
         extension.ten_env.get_property_to_json = AsyncMock(
             return_value=(
                 json.dumps(
@@ -1639,7 +1639,7 @@ def test_nested_timeout_is_validated_during_initialization():
     async def run():
         extension = QwenASRExtension("qwen_asr_python")
         ten_env = MagicMock()
-        ten_env.get_property_bool = AsyncMock(return_value=(False, None))
+        configure_mock_ten_env_for_asr_on_init(ten_env)
         ten_env.get_property_to_json = AsyncMock(
             return_value=(
                 json.dumps(

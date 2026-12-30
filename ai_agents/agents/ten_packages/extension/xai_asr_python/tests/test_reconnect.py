@@ -6,6 +6,8 @@ from ten_ai_base.message import ModuleErrorCode
 from xai_asr_python.extension import XAIASRExtension
 from xai_asr_python.reconnect_manager import ReconnectManager
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_reconnect_manager_escalates_after_max_attempts():
     async def _run():
@@ -64,6 +66,7 @@ def test_on_close_expected_after_finalize_reconnects_fresh_socket():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.reconnect_manager = MagicMock()
         extension._connect_recognition = AsyncMock()
         extension.send_asr_error = AsyncMock()
@@ -101,6 +104,7 @@ def test_on_close_expected_falls_back_to_backoff_if_reconnect_fails():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.reconnect_manager = ReconnectManager(
             base_delay=0,
             max_delay=0,
@@ -137,6 +141,7 @@ def test_stop_connection_cancels_pending_finalize_reconnect_task():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         recognition = MagicMock()
         recognition.close = AsyncMock()
         extension.recognition = recognition
@@ -171,6 +176,7 @@ def test_stop_connection_cancels_inflight_connect_recognition():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.reconnect_manager = MagicMock()
         extension.send_asr_error = AsyncMock()
 
@@ -236,6 +242,7 @@ def test_stop_connection_cancels_real_connect_recognition_at_start():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.reconnect_manager = MagicMock()
         extension.send_asr_error = AsyncMock()
         extension.audio_timeline = MagicMock()
@@ -294,6 +301,7 @@ def test_on_close_retries_until_retry_ceiling():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.reconnect_manager = ReconnectManager(
             base_delay=0,
             max_delay=0,

@@ -19,6 +19,8 @@ from ..extension import AzureASRExtension
 # We must import it, which means this test fixture will be automatically executed
 from .mock import patch_azure_ws, trigger_vendor_live  # noqa: F401
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class AzureAsrExtensionTester(AsyncExtensionTester):
 
@@ -302,6 +304,7 @@ def test_stop_connection_sends_stop_continuous_recognition_metrics():
     async def _run():
         extension = AzureASRExtension("azure_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.connected = True
         stream = MagicMock()
         client = MagicMock()
@@ -335,6 +338,7 @@ def test_stop_connection_skips_metrics_when_client_is_none():
     async def _run():
         extension = AzureASRExtension("azure_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.connected = True
         extension.stream = None
         extension.client = None

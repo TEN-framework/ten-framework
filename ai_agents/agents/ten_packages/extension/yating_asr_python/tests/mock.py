@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 from yating_asr_python.config import YatingASRConfig
 from yating_asr_python.extension import YatingASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class FakeYatingClient:
     def __init__(self) -> None:
@@ -34,6 +36,7 @@ def make_extension() -> tuple[YatingASRExtension, FakeYatingClient]:
     config.update_params()
     extension.config = config
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.auto_connect = False
     extension._connection_requested = False
 
