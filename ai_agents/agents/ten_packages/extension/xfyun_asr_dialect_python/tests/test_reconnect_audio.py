@@ -90,6 +90,7 @@ def test_reconnect_preserves_audio_before_next_live_frame():
         }
         ten_env = MagicMock()
         ten_env.get_property_bool = AsyncMock(return_value=(True, None))
+        ten_env.get_property_string = AsyncMock(return_value=("", object()))
         ten_env.get_property_to_json = AsyncMock(
             return_value=(json.dumps(config), None)
         )

@@ -17,6 +17,7 @@ def make_environment():
     }
     env = MagicMock()
     env.get_property_bool = AsyncMock(return_value=(True, None))
+    env.get_property_string = AsyncMock(return_value=("", object()))
     env.get_property_to_json = AsyncMock(
         return_value=(json.dumps(config), None)
     )
