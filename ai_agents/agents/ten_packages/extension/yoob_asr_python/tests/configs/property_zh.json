@@ -1,0 +1,9 @@
+{
+  "params": {
+    "api_key": "${env:YOOB_API_KEY}",
+    "base_url": "wss://tts-api.yoob.com/v1/audio/transcriptions/stream",
+    "model": "yoob-asr-pro-v1",
+    "language": "zh",
+    "sample_rate": 16000
+  }
+}

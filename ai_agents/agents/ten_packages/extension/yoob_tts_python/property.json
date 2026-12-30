@@ -1,0 +1,11 @@
+{
+    "dump": false,
+    "dump_path": "./",
+    "params": {
+        "api_key": "${env:YOOB_API_KEY|}",
+        "base_url": "https://tts-api.yoob.com/v1",
+        "model": "yoob-tts-1",
+        "voice": "w1243",
+        "quality": "best"
+    }
+}

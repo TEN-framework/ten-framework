@@ -16,6 +16,7 @@ HOOKS = {
     "cosy_tts_python": "cosy",
     "breeze_tts_python": "breeze",
     "typecast_tts_python": "typecast",
+    "yoob_tts_python": "yoob",
 }
 
 
