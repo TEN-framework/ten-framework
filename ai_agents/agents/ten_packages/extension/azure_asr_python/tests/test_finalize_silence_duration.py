@@ -8,7 +8,9 @@ def test_mute_finalize_reports_injected_silence_duration() -> None:
     async def run() -> None:
         extension = AzureASRExtension("test_microsoft")
         extension.ten_env = MagicMock()
-        extension.config = MagicMock(mute_pkg_duration_ms=800, sample_rate=16000)
+        extension.config = MagicMock(
+            mute_pkg_duration_ms=800, sample_rate=16000
+        )
         extension.stream = MagicMock()
         extension.audio_timeline = MagicMock()
         extension.set_finalize_silence_duration_ms = MagicMock()
