@@ -24,6 +24,8 @@ def mock_ten_env():
     env.log_debug = MagicMock()
     env.log_warn = MagicMock()
     env.get_property_to_json = AsyncMock(return_value=('{"params": {}}', None))
+    env.get_property_bool = AsyncMock(return_value=(False, None))
+    env.get_property_string = AsyncMock(return_value=("", object()))
     return env
 
 

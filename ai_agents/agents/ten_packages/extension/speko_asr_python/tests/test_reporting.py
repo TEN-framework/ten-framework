@@ -23,6 +23,10 @@ def extension_and_events():
     extension = SpekoASRExtension("speko")
     extension.config = SpekoASRConfig(api_key="test-secret-key-long")
     extension.ten_env = MagicMock()
+    extension.ten_env.get_property_bool = AsyncMock(return_value=(True, None))
+    extension.ten_env.get_property_string = AsyncMock(
+        return_value=("", object())
+    )
     events = []
 
     async def send(data):
