@@ -15,12 +15,7 @@ from qwen_asr_python.config import QwenASRConfig
 from qwen_asr_python.extension import QwenASRExtension
 from qwen_asr_python.client import QwenProtocolError
 
-
-def _configure_ten_env_for_base_on_init(ten_env: MagicMock) -> None:
-    """Mock ten_env property reads used by ten_ai_base AsyncASRBaseExtension.on_init."""
-    ten_env.get_property_bool = AsyncMock(return_value=(False, None))
-    # Missing dump_path keeps finalize-aligned dump disabled.
-    ten_env.get_property_string = AsyncMock(return_value=("", object()))
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
 
 
 class FakeTimeline:
@@ -41,6 +36,7 @@ class FakeTimeline:
 def configured_extension():
     extension = QwenASRExtension("qwen_asr_python")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.audio_timeline = FakeTimeline()
     extension.config = QwenASRConfig(
         language="zh-CN",
@@ -1588,7 +1584,6 @@ def test_emitted_result_language_with_nested_language_config(
 ):
     async def run():
         extension = configured_extension()
-        _configure_ten_env_for_base_on_init(extension.ten_env)
         extension.ten_env.get_property_to_json = AsyncMock(
             return_value=(
                 json.dumps(
@@ -1644,7 +1639,7 @@ def test_nested_timeout_is_validated_during_initialization():
     async def run():
         extension = QwenASRExtension("qwen_asr_python")
         ten_env = MagicMock()
-        _configure_ten_env_for_base_on_init(ten_env)
+        configure_mock_ten_env_for_asr_on_init(ten_env)
         ten_env.get_property_to_json = AsyncMock(
             return_value=(
                 json.dumps(

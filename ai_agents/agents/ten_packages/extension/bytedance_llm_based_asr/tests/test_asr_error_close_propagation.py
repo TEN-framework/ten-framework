@@ -10,6 +10,8 @@ from ..extension import BytedanceASRLLMExtension
 from .. import volcengine_asr_client as client_module
 from ..volcengine_asr_client import ASRResponse, VolcengineASRClient
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def _minimal_config() -> BytedanceASRLLMConfig:
     return BytedanceASRLLMConfig.model_validate(
@@ -114,6 +116,7 @@ async def test_server_error_response_handles_non_dict_payload():
 async def test_extension_result_callback_does_not_report_server_error():
     extension = BytedanceASRLLMExtension("test_extension")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.send_asr_error = AsyncMock()
 
     await extension._on_asr_result(
@@ -159,6 +162,7 @@ async def test_asr_error_callback_forwards_vendor_close_fields():
 async def test_extension_disconnected_forwards_vendor_close_fields():
     extension = BytedanceASRLLMExtension("test_extension")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.on_disconnected = AsyncMock()
 
     await extension._on_disconnected(
@@ -177,6 +181,7 @@ async def test_extension_disconnected_forwards_vendor_close_fields():
 async def test_extension_disconnected_accepts_int_vendor_code():
     extension = BytedanceASRLLMExtension("test_extension")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.on_disconnected = AsyncMock()
     extension.vendor = MagicMock(return_value="bytedance_bigmodel")
 
@@ -260,6 +265,7 @@ def test_extension_reports_numeric_abnormal_closure_code():
 async def test_extension_omits_vendor_info_for_local_fallback_code():
     extension = BytedanceASRLLMExtension("test_extension")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.stopped = True
     extension.send_asr_error = AsyncMock()
 

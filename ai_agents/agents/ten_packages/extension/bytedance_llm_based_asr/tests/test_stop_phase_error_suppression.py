@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 extension_dir = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, extension_dir)
@@ -44,6 +46,7 @@ def mock_ten_env():
     env.log_info = MagicMock()
     env.log_warn = MagicMock()
     env.log_error = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(env)
     return env
 
 

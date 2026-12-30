@@ -4,11 +4,14 @@ from unittest.mock import AsyncMock, MagicMock
 from xai_asr_python.config import XAIASRConfig
 from xai_asr_python.extension import XAIASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_finalize_emits_result_and_finalize_end():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = XAIASRConfig(
             finalize_timeout_ms=10,
             params={"api_key": "xai-test-key"},
@@ -36,6 +39,7 @@ def test_finalize_timeout_still_emits_finalize_end():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = XAIASRConfig(
             finalize_timeout_ms=10,
             params={"api_key": "xai-test-key"},
@@ -61,6 +65,7 @@ def test_finalize_when_disconnected_emits_finalize_end_without_waiting():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = XAIASRConfig(
             finalize_timeout_ms=10,
             params={"api_key": "xai-test-key"},

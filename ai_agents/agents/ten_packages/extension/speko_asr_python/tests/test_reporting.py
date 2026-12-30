@@ -18,15 +18,14 @@ from speko_asr_python.client import (
 from speko_asr_python.config import SpekoASRConfig
 from speko_asr_python.extension import SpekoASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def extension_and_events():
     extension = SpekoASRExtension("speko")
     extension.config = SpekoASRConfig(api_key="test-secret-key-long")
     extension.ten_env = MagicMock()
-    extension.ten_env.get_property_bool = AsyncMock(return_value=(True, None))
-    extension.ten_env.get_property_string = AsyncMock(
-        return_value=("", object())
-    )
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env, auto_connect=True)
     events = []
 
     async def send(data):

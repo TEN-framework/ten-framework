@@ -7,6 +7,8 @@ from ten_runtime import AudioFrame
 from qwen_asr_python.config import QwenASRConfig
 from qwen_asr_python.extension import QwenASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def make_client():
     client = MagicMock()
@@ -31,6 +33,7 @@ def make_client():
 def extension(monkeypatch):
     instance = QwenASRExtension("qwen_asr_python")
     instance.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(instance.ten_env)
     instance.ten_env.send_data = AsyncMock()
     instance.config = QwenASRConfig(
         language="en-US",

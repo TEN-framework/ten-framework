@@ -6,12 +6,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from ten_ai_base.asr import AsyncASRBaseExtension
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
 
 from ..extension import FishAudioASRExtension
 
 
 async def initialize_extension(dump_path, *, dump=True):
     env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(
+        env, dump_path=str(dump_path) if dump else None
+    )
+    env.get_property_bool = AsyncMock(return_value=(dump, None))
     env.get_property_to_json = AsyncMock(
         return_value=(
             json.dumps(

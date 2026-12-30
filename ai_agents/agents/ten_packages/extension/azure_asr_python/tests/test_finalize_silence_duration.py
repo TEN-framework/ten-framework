@@ -3,11 +3,14 @@ from unittest.mock import MagicMock
 
 from ..extension import AzureASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_mute_finalize_reports_injected_silence_duration() -> None:
     async def run() -> None:
         extension = AzureASRExtension("test_microsoft")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = MagicMock(
             mute_pkg_duration_ms=800, sample_rate=16000
         )

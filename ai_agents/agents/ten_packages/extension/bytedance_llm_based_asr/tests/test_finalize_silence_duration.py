@@ -3,11 +3,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 from ..extension import BytedanceASRLLMExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_finalize_reports_client_injected_silence_duration() -> None:
     async def run() -> None:
         extension = BytedanceASRLLMExtension("test_bytedance_bigmodel")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = MagicMock()
         extension.config.get_mute_pkg_duration_ms.return_value = 800
         extension.client = MagicMock()

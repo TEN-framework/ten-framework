@@ -8,11 +8,14 @@ from speko_asr_python.client import SpekoCommitTimeout, SpekoRouterError
 from speko_asr_python.config import SpekoASRConfig
 from speko_asr_python.extension import SpekoASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def make_extension():
     extension = SpekoASRExtension("speko")
     extension.config = SpekoASRConfig(api_key="test-key")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     for name in (
         "send_asr_result",
         "send_asr_error",

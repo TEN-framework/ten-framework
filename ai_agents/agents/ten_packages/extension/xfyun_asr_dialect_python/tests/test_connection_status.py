@@ -2,6 +2,8 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 from .. import recognition, reconnect_manager
 from ..extension import XfyunDialectASRExtension
 from .test_reconnect_audio import ProviderSocket
@@ -16,8 +18,7 @@ def make_environment():
         }
     }
     env = MagicMock()
-    env.get_property_bool = AsyncMock(return_value=(True, None))
-    env.get_property_string = AsyncMock(return_value=("", object()))
+    configure_mock_ten_env_for_asr_on_init(env, auto_connect=True)
     env.get_property_to_json = AsyncMock(
         return_value=(json.dumps(config), None)
     )

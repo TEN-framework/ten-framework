@@ -4,11 +4,14 @@ from unittest.mock import AsyncMock, MagicMock
 from ..config import Params
 from ..extension import TencentASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_mute_finalize_reports_injected_silence_duration() -> None:
     async def run() -> None:
         extension = TencentASRExtension("test_tencent")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.client = MagicMock()
         extension.client.send_pcm_data = AsyncMock()
         extension.config = MagicMock()

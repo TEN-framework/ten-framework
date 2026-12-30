@@ -3,11 +3,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 from ..extension import SonioxASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def test_default_finalize_without_silence_reports_zero() -> None:
     async def run() -> None:
         extension = SonioxASRExtension("test_soniox")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = MagicMock(
             default_finalize_send_silence=False,
             default_finalize_silence_duration_ms=800,
@@ -33,6 +36,7 @@ def test_default_finalize_reports_only_sent_pcm_silence() -> None:
     async def run() -> None:
         extension = SonioxASRExtension("test_soniox")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = MagicMock(
             default_finalize_send_silence=True,
             default_finalize_silence_duration_ms=800,

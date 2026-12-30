@@ -9,6 +9,8 @@ from websockets.protocol import State
 from .. import recognition
 from ..extension import XfyunDialectASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class ProviderSocket:
     def __init__(self):
@@ -89,8 +91,7 @@ def test_reconnect_preserves_audio_before_next_live_frame():
             }
         }
         ten_env = MagicMock()
-        ten_env.get_property_bool = AsyncMock(return_value=(True, None))
-        ten_env.get_property_string = AsyncMock(return_value=("", object()))
+        configure_mock_ten_env_for_asr_on_init(ten_env, auto_connect=True)
         ten_env.get_property_to_json = AsyncMock(
             return_value=(json.dumps(config), None)
         )

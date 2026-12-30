@@ -7,6 +7,8 @@ from ..config import AzureASRConfig
 from ..extension import AzureASRExtension
 from ..reconnect_manager import ReconnectManager
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 async def _mock_reconnect_handshake_ok(extension: AzureASRExtension) -> bool:
     extension._transport_connected = True
@@ -20,6 +22,7 @@ def make_extension(
 ) -> AzureASRExtension:
     extension = AzureASRExtension("azure_asr_python")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.config = AzureASRConfig(
         transport_reconnect_grace_sec=transport_reconnect_grace_sec
     )
@@ -49,6 +52,7 @@ def make_extension_with_real_stop(
     """Extension with real stop_connection; SDK/metrics dependencies mocked."""
     extension = AzureASRExtension("azure_asr_python")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.config = AzureASRConfig(
         transport_reconnect_grace_sec=transport_reconnect_grace_sec
     )
@@ -73,6 +77,7 @@ def test_fatal_start_error_stops_transport_recovery():
     async def run_test() -> None:
         extension = AzureASRExtension("azure_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.ten_env.send_data = AsyncMock()
         extension.config = AzureASRConfig(key="key", region="region")
         extension.send_asr_error = AsyncMock()  # type: ignore[method-assign]
@@ -266,6 +271,7 @@ def test_handshake_timeout_returns_false_and_tears_down():
     async def run_test() -> None:
         extension = AzureASRExtension("azure_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.config = AzureASRConfig()
         extension.reconnect_manager = ReconnectManager(
             max_attempts=5, logger=MagicMock()
