@@ -1,0 +1,14 @@
+#!/bin/bash
+
+set -e
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+SYSTEM=.ten/app/ten_packages/system
+export PYTHONPATH=".:${SYSTEM}/ten_runtime_python/lib:${SYSTEM}/ten_runtime_python/interface:${SYSTEM}/ten_ai_base/interface:${PYTHONPATH}"
+
+# A cached environment keeps the test dependencies out of the application.
+uv run --no-project --with-requirements requirements.txt \
+  --with-requirements tests/requirements.txt \
+  --with-requirements "${SYSTEM}/ten_ai_base/requirements.txt" \
+  pytest -q -o asyncio_default_fixture_loop_scope=function tests/ "$@"

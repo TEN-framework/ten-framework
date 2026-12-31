@@ -205,3 +205,25 @@ so the default-endpoint test supplies a placeholder. The extension reports TTFB
 from just before the `input.append` send to the first audio frame, rounded to
 the nearest millisecond, to stay within the 1 ms reference tolerance. The live
 sequential-request run for Speko has not been recorded here yet.
+
+## Aniwaffle hook
+
+As of: 2026-12-24
+
+`aniwaffle_tts_python` registers `ttfb_hooks/aniwaffle.py` (`AniwaffleObserver`)
+on the extension's `aniwaffle_tts` module. Text is the first `text` event with
+non-whitespace text; audio is the `audio` event that completes the first PCM
+frame, because an event may end inside a sample. `start`, `flush`, `stop`,
+`usage`, `finish` and `error` events are excluded. A connection carries exactly
+one Aniwaffle request, so audio follows the connection's active text request,
+and a previous connection's audio cannot complete a new request. The extension
+opens the connection before the first text, so neither timing includes that
+handshake.
+
+Offline coverage joins the parametrized wire, deferred-decode and local
+WebSocket transport tests, plus control-event, first-frame and
+connection-isolation cases. Endpoint cases cover the top-level `url`,
+`params.url` and `params.base_url` precedence. The extension rounds TTFB to the
+nearest millisecond, like Speko, to stay within the 1 ms reference tolerance.
+Aniwaffle sends no word timestamps, so the subtitle alignment hook does not
+apply.

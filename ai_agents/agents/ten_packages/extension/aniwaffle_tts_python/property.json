@@ -1,0 +1,10 @@
+{
+  "dump": false,
+  "dump_path": "/tmp",
+  "params": {
+    "api_key": "${env:ANIWAFFLE_API_KEY|}",
+    "model": "waffle:0.1-flash-preview",
+    "voice_id": "builtin_voice_068",
+    "sample_rate": 24000
+  }
+}

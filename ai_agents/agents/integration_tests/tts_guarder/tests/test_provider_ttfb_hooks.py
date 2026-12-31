@@ -2,6 +2,7 @@
 
 import sys
 from importlib import import_module
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
@@ -237,6 +238,8 @@ def test_cosy_hook_binds_late_audio_to_original_callback(monkeypatch, clock):
 async def test_breeze_http_adapter_hook_tracks_input_and_first_audio(
     monkeypatch, clock
 ):
+    if find_spec("ten_packages.extension.breeze_tts_python") is None:
+        pytest.skip("breeze_tts_python is not installed")
     from .provider_ttfb_hooks.breeze import Hook
     from ten_ai_base.struct import TTS2HttpResponseEventType as Event
     from ten_packages.extension.breeze_tts_python.breeze_tts import (

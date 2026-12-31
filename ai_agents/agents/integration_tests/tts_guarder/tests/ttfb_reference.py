@@ -100,6 +100,12 @@ HOOKS = {
         "client",
         "wss://router.speko.dev/v1/tts/stream",
     ),
+    "aniwaffle_tts_python": (
+        "aniwaffle",
+        "AniwaffleObserver",
+        "aniwaffle_tts",
+        "wss://aniwaffle.com/v1/tts/stream",
+    ),
 }
 
 
@@ -111,6 +117,7 @@ CONFIGS = {
     "minimax_tts_websocket_duplex": ("MinimaxTTSWebsocketDuplexConfig", "url"),
     "soul_tts_python": ("SoulTTSWebsocketConfig", "url"),
     "speko_tts2_python": ("SpekoTTS2Config", "base_url"),
+    "aniwaffle_tts_python": ("AniwaffleTTSConfig", "url"),
 }
 
 

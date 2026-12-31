@@ -1,0 +1,70 @@
+{
+  "type": "extension",
+  "name": "aniwaffle_tts_python",
+  "version": "0.1.0",
+  "display_name": {
+    "locales": {
+      "en-US": {
+        "content": "Aniwaffle TTS Python Extension"
+      }
+    }
+  },
+  "description": {
+    "locales": {
+      "en-US": {
+        "content": "Streaming text-to-speech in English and Japanese with anime-style voices from Aniwaffle"
+      }
+    }
+  },
+  "tags": ["python", "aniwaffle", "tts"],
+  "dependencies": [
+    {
+      "type": "system",
+      "name": "ten_runtime_python",
+      "version": "0.11"
+    },
+    {
+      "type": "system",
+      "name": "ten_ai_base",
+      "version": "0.7"
+    }
+  ],
+  "package": {
+    "include": [
+      "manifest.json",
+      "property.json",
+      "requirements.txt",
+      "pyproject.toml",
+      "**.py",
+      "README.md"
+    ]
+  },
+  "api": {
+    "interface": [
+      {
+        "import_uri": "../../system/ten_ai_base/api/tts-interface.json"
+      }
+    ],
+    "property": {
+      "properties": {
+        "url": {"type": "string"},
+        "dump": {"type": "bool"},
+        "dump_path": {"type": "string"},
+        "params": {
+          "type": "object",
+          "properties": {
+            "api_key": {"type": "string"},
+            "url": {"type": "string"},
+            "base_url": {"type": "string"},
+            "model": {"type": "string"},
+            "voice_id": {"type": "string"},
+            "sample_rate": {"type": "int32"},
+            "max_request_chars": {"type": "int32"},
+            "realtime": {"type": "bool"}
+          }
+        }
+      }
+    }
+  },
+  "scripts": {"test": "tests/bin/start"}
+}
