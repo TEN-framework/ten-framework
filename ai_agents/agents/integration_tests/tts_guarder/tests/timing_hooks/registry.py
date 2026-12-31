@@ -14,6 +14,10 @@ HOOK_FACTORIES = {
         ".bytedance_duplex",
         "ByteDanceDuplexTimingHook",
     ),
+    "bytedance_seed_3": (
+        ".bytedance_seed_3",
+        "ByteDanceSeed3TimingHook",
+    ),
     "elevenlabs_multiple_context_tts_python": (
         ".elevenlabs",
         "ElevenLabsTimingHook",
