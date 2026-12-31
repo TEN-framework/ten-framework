@@ -1,9 +1,11 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
 
 from murf_asr_python.config import MurfASRConfig
-from murf_asr_python.murf_asr import MurfASRClient
+from murf_asr_python.murf_asr import MurfASRClient, MurfASRError
 
 
 class FakeWebSocket:
@@ -51,3 +53,24 @@ async def test_session_audio_config_and_partial(monkeypatch):
     assert result["type"] == "partial"
     assert json.loads(fake.sent[0])["type"] == "AudioConfig"
     assert fake.sent[1] == b"\0" * 640
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("send_audio", [True, False], ids=["audio", "control"])
+@pytest.mark.parametrize(
+    "failure",
+    [ConnectionClosedError(None, None), ConnectionResetError("reset")],
+    ids=["closed", "reset"],
+)
+async def test_send_failure_raises_asr_error(send_audio, failure):
+    client = MurfASRClient(MurfASRConfig(api_key="key"))
+    client.ws = AsyncMock()
+    client.ws.send.side_effect = failure
+
+    with pytest.raises(MurfASRError) as exc:
+        if send_audio:
+            await client.send_audio(b"\0" * 640)
+        else:
+            await client.send_control({"type": "Finalize"})
+
+    assert exc.value.__cause__ is failure

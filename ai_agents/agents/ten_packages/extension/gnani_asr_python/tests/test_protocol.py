@@ -1,9 +1,11 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
 
 from gnani_asr_python.config import GnaniASRConfig
-from gnani_asr_python.gnani_asr import GnaniASRClient
+from gnani_asr_python.gnani_asr import GnaniASRClient, GnaniASRError
 
 
 class FakeWebSocket:
@@ -49,3 +51,24 @@ async def test_connect_and_commit(monkeypatch):
     assert result["type"] == "transcript"
     assert fake.sent[0] == b"\0" * 1024
     assert json.loads(fake.sent[1]) == {"type": "commit"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("send_audio", [True, False], ids=["audio", "control"])
+@pytest.mark.parametrize(
+    "failure",
+    [ConnectionClosedError(None, None), ConnectionResetError("reset")],
+    ids=["closed", "reset"],
+)
+async def test_send_failure_raises_asr_error(send_audio, failure):
+    client = GnaniASRClient(GnaniASRConfig(api_key="key"))
+    client.ws = AsyncMock()
+    client.ws.send.side_effect = failure
+
+    with pytest.raises(GnaniASRError) as exc:
+        if send_audio:
+            await client.send_audio(b"\0" * 1024)
+        else:
+            await client.send_control({"type": "commit"})
+
+    assert exc.value.__cause__ is failure

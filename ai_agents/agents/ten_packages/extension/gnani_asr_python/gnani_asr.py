@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 import websockets
+from websockets.exceptions import ConnectionClosed
 
 from .config import GnaniASRConfig
 
@@ -91,14 +92,18 @@ class GnaniASRClient:
             raise GnaniASRError(str(exc)) from exc
 
     async def send_audio(self, audio: bytes) -> None:
-        if self.ws is None:
-            raise GnaniASRError("Gnani STT connection is not ready")
-        await self.ws.send(audio)
+        await self._send(audio)
 
     async def send_control(self, control: dict[str, Any]) -> None:
+        await self._send(json.dumps(control))
+
+    async def _send(self, data: bytes | str) -> None:
         if self.ws is None:
             raise GnaniASRError("Gnani STT connection is not ready")
-        await self.ws.send(json.dumps(control))
+        try:
+            await self.ws.send(data)
+        except (ConnectionClosed, OSError) as exc:
+            raise GnaniASRError(str(exc)) from exc
 
     async def recv(self) -> dict[str, Any]:
         if self.ws is None:
