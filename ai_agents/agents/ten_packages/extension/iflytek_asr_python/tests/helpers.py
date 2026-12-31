@@ -44,6 +44,13 @@ class FakeTenEnv:
             return False, FakePropertyError(f"property not found: {path}")
         return value, None
 
+    async def get_property_string(self, path: str) -> tuple[str, object | None]:
+        properties = self.property_value or {}
+        value = properties.get(path)
+        if not isinstance(value, str):
+            return "", FakePropertyError(f"property not found: {path}")
+        return value, None
+
     async def send_data(self, data: Data) -> None:
         self.data.append(data)
 

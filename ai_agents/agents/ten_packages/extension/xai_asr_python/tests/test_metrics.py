@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from xai_asr_python.extension import XAIASRExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 class FakeTimeline:
     def get_total_user_audio_duration(self) -> int:
@@ -17,6 +19,7 @@ def test_on_open_sends_connect_delay_metrics():
     async def _run():
         extension = XAIASRExtension("xai_asr_python")
         extension.ten_env = MagicMock()
+        configure_mock_ten_env_for_asr_on_init(extension.ten_env)
         extension.audio_timeline = FakeTimeline()
         extension.buffered_frames = asyncio.Queue()
         extension.send_connect_delay_metrics = AsyncMock()

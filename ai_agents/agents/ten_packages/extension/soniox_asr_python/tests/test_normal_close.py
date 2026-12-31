@@ -15,6 +15,8 @@ from websockets.frames import Close
 from ..extension import SonioxASRExtension
 from ..websocket import SonioxWebsocketClient, SonioxWebsocketEvents
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def _connection_closed_ok(code: int = 1000, reason: str = "OK"):
     return ConnectionClosedOK(Close(code, reason), Close(code, reason), True)
@@ -55,6 +57,7 @@ def test_is_normal_websocket_close_accepts_going_away_1001():
 async def test_handle_exception_skips_error_on_normal_close():
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.send_asr_error = AsyncMock()
 
     await ext._handle_exception(_connection_closed_ok())
@@ -68,6 +71,7 @@ async def test_handle_exception_skips_error_on_normal_close():
 async def test_handle_exception_reports_abnormal_close_as_error(code):
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.send_asr_error = AsyncMock()
 
     await ext._handle_exception(_connection_closed_error(code))
@@ -81,6 +85,7 @@ async def test_handle_exception_reports_abnormal_close_as_error(code):
 async def test_handle_exception_skips_going_away_1001():
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.send_asr_error = AsyncMock()
 
     await ext._handle_exception(_connection_closed_ok(1001, "going away"))
@@ -132,6 +137,7 @@ async def test_incomplete_handshake_reports_asr_error(phase):
     failure = _connection_closed_error(1000, "OK")
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.send_asr_error = AsyncMock()
 
     async def on_exception(e):
@@ -185,6 +191,7 @@ async def test_1011_close_reconnects_even_if_exception_callback_fails(
 ):
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.on_disconnected = AsyncMock()
     ext._handle_reconnect = AsyncMock()
     ext.send_asr_error = AsyncMock(
@@ -229,6 +236,7 @@ async def test_1011_close_reconnects_even_if_exception_callback_fails(
 async def test_reconnect_runs_even_if_on_disconnected_fails():
     ext = SonioxASRExtension("test")
     ext.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(ext.ten_env)
     ext.on_disconnected = AsyncMock(
         side_effect=RuntimeError("status report failed")
     )

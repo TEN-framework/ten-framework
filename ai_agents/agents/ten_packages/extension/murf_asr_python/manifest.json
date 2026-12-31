@@ -1,0 +1,44 @@
+{
+  "type": "extension",
+  "name": "murf_asr_python",
+  "version": "0.1.0",
+  "dependencies": [
+    {"type": "system", "name": "ten_runtime_python", "version": "0.11"},
+    {"type": "system", "name": "ten_ai_base", "version": "0.7"}
+  ],
+  "api": {
+    "interface": [
+      {"import_uri": "../../system/ten_ai_base/api/asr-interface.json"}
+    ],
+    "property": {
+      "properties": {
+        "dump": {"type": "bool"},
+        "dump_path": {"type": "string"},
+        "params": {
+          "type": "object",
+          "properties": {
+            "api_key": {"type": "string"},
+            "url": {"type": "string"},
+            "model": {"type": "string"},
+            "language": {"type": "string"},
+            "sample_rate": {"type": "int32"},
+            "channels": {"type": "int32"},
+            "frame_duration_ms": {"type": "int32"},
+            "commit_mode": {"type": "string"},
+            "text_formatting": {"type": "bool"},
+            "diarize": {"type": "bool"},
+            "bvc": {"type": "bool"},
+            "mode": {"type": "string"},
+            "alpha": {"type": "float64"},
+            "keepalive_interval_sec": {"type": "float64"},
+            "finalize_timeout_sec": {"type": "float64"}
+          }
+        }
+      }
+    }
+  },
+  "package": {
+    "include": ["manifest.json", "property.json", "**.py", "README.md", "pyproject.toml", "requirements.txt"]
+  },
+  "scripts": {"test": "tests/bin/start"}
+}

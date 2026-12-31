@@ -784,6 +784,7 @@ class AzureASRExtension(AsyncASRBaseExtension):
             * 2
         )
         frame = bytearray(empty_audio_bytes_len)
+        self.set_finalize_silence_duration_ms(self.config.mute_pkg_duration_ms)
         self.stream.write(bytes(frame))
         self.audio_timeline.add_silence_audio(self.config.mute_pkg_duration_ms)
         self.ten_env.log_debug("finalize mute pkg completed")

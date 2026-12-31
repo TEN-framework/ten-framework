@@ -265,6 +265,9 @@ class TencentASRExtension(AsyncASRBaseExtension, AsyncTencentAsrListener):
                 * 2
             )
             frame = bytearray(empty_audio_bytes_len)
+            self.set_finalize_silence_duration_ms(
+                self.config.params.mute_pkg_duration_ms
+            )
             await self.client.send_pcm_data(bytes(frame))
             self.audio_timeline.add_silence_audio(
                 self.config.params.mute_pkg_duration_ms

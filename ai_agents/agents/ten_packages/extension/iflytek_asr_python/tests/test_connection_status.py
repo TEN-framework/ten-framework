@@ -43,9 +43,10 @@ def test_initial_connection_reports_complete_status_payloads() -> None:
             }
             assert isinstance(payload["code"], int)
             assert isinstance(payload["message"], str)
-            assert payload["metadata"] == {
-                "vendor_metadata": {"language": "en-US"}
-            }
+            metadata = payload["metadata"]
+            assert metadata["vendor_metadata"] == {"language": "en-US"}
+            session_id = metadata.get("connection_session_id")
+            assert isinstance(session_id, str) and session_id
 
     asyncio.run(run())
 

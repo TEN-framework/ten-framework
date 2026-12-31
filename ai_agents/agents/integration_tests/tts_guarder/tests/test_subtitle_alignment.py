@@ -39,6 +39,7 @@ SUPPORTED_TTS_EXTENSIONS = {
     "elevenlabs_multiple_context_tts_python",
     "bytedance_tts",
     "bytedance_tts_duplex",
+    "bytedance_seed_3",
     "minimax_tts_websocket",
     "soul_tts_python",
     "azure_tts",

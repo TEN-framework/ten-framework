@@ -31,6 +31,8 @@ sys.modules["bytedance_llm_based_asr.extension"] = extension_module
 from bytedance_llm_based_asr.config import BytedanceASRLLMConfig
 from bytedance_llm_based_asr.extension import BytedanceASRLLMExtension
 
+from asr_standalone_test_env import configure_mock_ten_env_for_asr_on_init
+
 
 def _minimal_config() -> BytedanceASRLLMConfig:
     return BytedanceASRLLMConfig.model_validate(
@@ -67,6 +69,7 @@ class _BlockingClient:
 def _new_extension(client: object) -> BytedanceASRLLMExtension:
     extension = BytedanceASRLLMExtension("test_extension")
     extension.ten_env = MagicMock()
+    configure_mock_ten_env_for_asr_on_init(extension.ten_env)
     extension.config = _minimal_config()
     extension.connected = True
     extension.client = client
