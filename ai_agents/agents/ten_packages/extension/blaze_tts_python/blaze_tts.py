@@ -1,441 +1,182 @@
+#
+# This file is part of TEN Framework, an open source project.
+# Licensed under the Apache License, Version 2.0.
+# See the LICENSE file for more information.
+#
+"""One Blaze realtime speech WebSocket.
+
+Text goes up as `input_text.append` and `input_text.flush`; Blaze answers
+with JSON events and binary PCM frames. In stream mode Blaze speaks each
+sentence once it is complete, and the flush speaks the rest and ends the
+utterance with `speech.done`. There is no cancel event: queued synthesis can
+only be abandoned by closing the socket.
 """
-Blaze TTS Extension Implementation
 
-This extension wraps the Blaze TTS API endpoint for use in TEN framework.
-"""
+from __future__ import annotations
 
-import os
-import logging
-from typing import Optional, Dict, Any, Union
-from enum import Enum
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-import httpx
-from pydantic import BaseModel, Field
+import websockets
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-logger = logging.getLogger(__name__)
+from .config import BlazeTTSConfig
 
+CONNECT_TIMEOUT_S = 10.0
+CLOSE_TIMEOUT_S = 2.0
+SEND_TIMEOUT_S = 5.0
 
-class AudioFormat(str, Enum):
-    """Audio format options"""
-
-    WAV = "wav"
-    MP3 = "mp3"
-    OGG = "ogg"
-
-
-class MediaType(str, Enum):
-    """Media type options"""
-
-    AUDIO_OGG_CODECS_OPUS = "audio/ogg; codecs=opus"
-    AUDIO_MP3 = "audio/mp3"
-    AUDIO_WAV = "audio/wav"
+OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
+OnAudio = Callable[[bytes, float], Awaitable[None]]
+# (close code, reason, clean) once per connection, after every message.
+OnClosed = Callable[[int | None, str, bool], Awaitable[None]]
 
 
-class Normalization(str, Enum):
-    """Normalization options"""
+class BlazeTTSError(Exception):
+    """Blaze refused the connection or a request."""
 
-    NO = "no"
-    YES = "yes"
-
-
-class Model(str, Enum):
-    """Model options"""
-
-    V1_5_FLASH = "v1.5_flash"
-    V1_5_PRO = "v1.5_pro"
+    def __init__(self, kind: str, code: str, message: str) -> None:
+        super().__init__(f"{kind or 'error'} {code}: {message}")
+        self.kind = kind
+        self.code = code
+        self.message = message
 
 
-class BlazeTTSConfig(BaseModel):
-    """Configuration for Blaze TTS Extension"""
-
-    api_url: str = Field(
-        default_factory=lambda: os.getenv(
-            "BLAZE_TTS_API_URL", "http://localhost:8000"
-        ),
-        description="Blaze TTS API base URL",
-    )
-    api_key: Optional[str] = Field(
-        default_factory=lambda: os.getenv("BLAZE_TTS_API_KEY"),
-        description="API key for authentication (Bearer token)",
-    )
-    timeout: int = Field(default=3600, description="Request timeout in seconds")
-    default_language: str = Field(
-        default="vi",
-        description="Default language code (e.g., 'vi' for Vietnamese)",
-    )
-    default_speaker_id: Optional[str] = Field(
-        default=None, description="Default speaker ID"
-    )
-    default_audio_speed: float = Field(
-        default=1.0, description="Default audio speed multiplier"
-    )
-    default_audio_quality: int = Field(
-        default=64, description="Default audio quality (kbps)"
+def vendor_error(message: dict[str, Any]) -> BlazeTTSError:
+    error = message.get("error")
+    if not isinstance(error, dict):
+        error = {"message": str(error or message.get("message") or "")}
+    kind = str(error.get("type") or "")
+    return BlazeTTSError(
+        kind,
+        str(error.get("code") or kind or "error"),
+        str(error.get("message") or "Blaze error"),
     )
 
 
-class BlazeTTSExtension:
-    """
-    Blaze TTS Extension for TEN Framework
-
-    This extension provides Text-to-Speech functionality by wrapping
-    the Blaze TTS API endpoint: /v1/tts
-
-    Implements TEN framework extension interface with process() and get_metadata() methods.
-    """
-
+class BlazeTTSClient:
     def __init__(
-        self, config: Optional[Union[BlazeTTSConfig, Dict[str, Any]]] = None
-    ):
-        """
-        Initialize Blaze TTS Extension
-
-        Args:
-            config: Configuration object (BlazeTTSConfig) or dict from TEN framework.
-                   If None, uses environment variables.
-                   If dict, converts to BlazeTTSConfig.
-        """
-        if config is None:
-            self.config = BlazeTTSConfig()
-        elif isinstance(config, dict):
-            # Convert dict from TEN framework to BlazeTTSConfig
-            self.config = BlazeTTSConfig(
-                api_url=config.get("api_url", "http://localhost:8000"),
-                api_key=config.get("api_key"),
-                default_language=config.get("language", "vi"),
-                default_speaker_id=config.get("speaker_id"),
-                default_audio_speed=config.get("audio_speed", 1.0),
-                default_audio_quality=config.get("audio_quality", 64),
-                timeout=config.get("timeout", 3600),
-            )
-        else:
-            self.config = config
-
-        self.base_url = self.config.api_url.rstrip("/")
-        self.endpoint = f"{self.base_url}/v1/tts"
-
-        logger.info(
-            f"Blaze TTS Extension initialized with API URL: {self.base_url}"
-        )
-
-    def synthesize(
         self,
-        text: str,
-        speaker_id: Optional[str] = None,
-        language: Optional[str] = None,
-        audio_speed: Optional[float] = None,
-        audio_quality: Optional[int] = None,
-        audio_format: Union[AudioFormat, str] = AudioFormat.WAV,
-        media_type: Union[MediaType, str] = MediaType.AUDIO_OGG_CODECS_OPUS,
-        normalization: Union[Normalization, str] = Normalization.NO,
-        model: Union[Model, str] = Model.V1_5_PRO,
-    ) -> Dict[str, Any]:
-        """
-        Synthesize text to speech
+        config: BlazeTTSConfig,
+        on_event: OnEvent,
+        on_audio: OnAudio,
+        on_closed: OnClosed,
+    ) -> None:
+        self._config = config
+        self._on_event = on_event
+        self._on_audio = on_audio
+        self._on_closed = on_closed
+        self._ws: Any = None
+        self._reader: asyncio.Task[None] | None = None
+        self._closing = False
+        self._failed = ""
 
-        Args:
-            text: Text to synthesize
-            speaker_id: Speaker/voice ID. Required if not set in config.
-            language: Language code (e.g., 'vi' for Vietnamese). Defaults to config default.
-            audio_speed: Audio speed multiplier (default: 1.0)
-            audio_quality: Audio quality in kbps (default: 64)
-            audio_format: Audio format (wav, mp3, ogg)
-            media_type: Media type
-            normalization: Normalization option (no, yes)
-            model: Model version to use
-
-        Returns:
-            Dict containing TTS result with job_id or audio URL
-
-        Raises:
-            httpx.HTTPError: If the API request fails
-            ValueError: If text is empty or speaker_id is missing
-        """
-        if not text:
-            raise ValueError("text cannot be empty")
-
-        speaker_id = speaker_id or self.config.default_speaker_id
-        if not speaker_id:
-            raise ValueError(
-                "speaker_id is required (either as parameter or in config)"
-            )
-
-        # Use provided values or fall back to config defaults
-        language = language or self.config.default_language
-        audio_speed = (
-            audio_speed
-            if audio_speed is not None
-            else self.config.default_audio_speed
-        )
-        audio_quality = (
-            audio_quality
-            if audio_quality is not None
-            else self.config.default_audio_quality
-        )
-
-        # Convert enum to string if needed
-        if isinstance(audio_format, AudioFormat):
-            audio_format = audio_format.value
-        if isinstance(media_type, MediaType):
-            media_type = media_type.value
-        if isinstance(normalization, Normalization):
-            normalization = normalization.value
-        if isinstance(model, Model):
-            model = model.value
-
-        # Prepare request payload
-        payload = {
-            "query": text,
-            "language": language,
-            "audio_speed": audio_speed,
-            "audio_quality": audio_quality,
-            "audio_format": audio_format,
-            "speaker_id": speaker_id,
-            "media_type": media_type,
-            "normalization": normalization,
-            "model": model,
-        }
-
-        # Prepare headers
-        headers = {
-            "Content-Type": "application/json",
-        }
-
-        if self.config.api_key:
-            headers["Authorization"] = f"Bearer {self.config.api_key}"
-
+    async def open(self) -> None:
+        """Connect and wait for session.created; raise BlazeTTSError if refused."""
         try:
-            with httpx.Client(timeout=self.config.timeout) as client:
-                response = client.post(
-                    self.endpoint,
-                    json=payload,
-                    headers=headers,
+            self._ws = await websockets.connect(
+                self._config.full_url(),
+                additional_headers=self._config.request_headers(),
+                open_timeout=CONNECT_TIMEOUT_S,
+                close_timeout=CLOSE_TIMEOUT_S,
+                max_size=2**24,
+            )
+        except InvalidStatus as e:
+            response = e.response
+            raise BlazeTTSError(
+                "http_error",
+                str(response.status_code),
+                response.reason_phrase or f"HTTP {response.status_code}",
+            ) from None
+        try:
+            while True:
+                raw = await asyncio.wait_for(self._ws.recv(), CONNECT_TIMEOUT_S)
+                message = _parse(raw)
+                if message is None:
+                    continue
+                if message.get("type") == "session.created":
+                    break
+                if message.get("type") == "error":
+                    raise vendor_error(message)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._ws.close()
+            raise
+        self._reader = asyncio.create_task(self._read())
+
+    def is_open(self) -> bool:
+        return self._ws is not None and not self._closing and not self._failed
+
+    async def append(self, text: str) -> bool:
+        return await self._send({"type": "input_text.append", "text": text})
+
+    async def flush(self) -> bool:
+        """Speak the rest of the text; Blaze answers speech.done."""
+        return await self._send({"type": "input_text.flush"})
+
+    async def _send(self, message: dict[str, Any]) -> bool:
+        if not self.is_open():
+            return False
+        try:
+            await asyncio.wait_for(
+                self._ws.send(json.dumps(message, ensure_ascii=False)),
+                SEND_TIMEOUT_S,
+            )
+            return True
+        except Exception as e:  # the reader reports the close
+            self._failed = f"send failed: {type(e).__name__}"
+            with contextlib.suppress(Exception):
+                await self._ws.close()
+            return False
+
+    async def close(self) -> None:
+        """Close with 1000 and wait for the reader to report it."""
+        self._closing = True
+        if self._ws is not None:
+            with contextlib.suppress(Exception):
+                await self._ws.close(code=1000)
+        if self._reader is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    asyncio.shield(self._reader), CLOSE_TIMEOUT_S + 1
                 )
-                response.raise_for_status()
-                return response.json()
+            if not self._reader.done():
+                self._reader.cancel()
+                await asyncio.gather(self._reader, return_exceptions=True)
 
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Blaze TTS API error: {e.response.status_code} - {e.response.text}"
-            )
-            raise
-        except httpx.RequestError as e:
-            logger.error(f"Blaze TTS request error: {str(e)}")
-            raise
-        except Exception as e:
-            logger.error(f"Unexpected error in Blaze TTS: {str(e)}")
-            raise
-
-    def get_speakers(self) -> Dict[str, Any]:
-        """
-        Get list of available speakers/voices
-
-        Returns:
-            Dict containing list of speakers
-        """
-        headers = {}
-        if self.config.api_key:
-            headers["Authorization"] = f"Bearer {self.config.api_key}"
-
-        endpoint = f"{self.base_url}/v1/tts/list-speaker-ids"
-
+    async def _read(self) -> None:
+        clean = False
         try:
-            with httpx.Client(timeout=30) as client:
-                response = client.get(endpoint, headers=headers)
-                response.raise_for_status()
-                return response.json()
+            async for raw in self._ws:
+                if isinstance(raw, bytes):
+                    # Stamped on arrival: the first one ends the TTFB interval.
+                    if raw:
+                        await self._on_audio(raw, time.monotonic())
+                    continue
+                message = _parse(raw)
+                if message is not None:
+                    await self._on_event(message)
+            clean = not self._failed
+        except ConnectionClosed:
+            pass
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            self._failed = self._failed or f"read failed: {type(e).__name__}"
+        finally:
+            code = self._ws.close_code
+            reason = self._failed or self._ws.close_reason or ""
+            self._failed = self._failed or "closed"
+            await self._on_closed(code, reason, clean)
 
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Blaze TTS speakers error: {e.response.status_code} - {e.response.text}"
-            )
-            raise
-        except httpx.RequestError as e:
-            logger.error(f"Blaze TTS request error: {str(e)}")
-            raise
 
-    def download_audio(
-        self, job_id: str, output_path: Optional[str] = None
-    ) -> bytes:
-        """
-        Download generated audio file
-
-        Args:
-            job_id: Job ID returned from synthesize
-            output_path: Optional path to save the audio file. If None, returns bytes.
-
-        Returns:
-            Audio file bytes
-        """
-        headers = {}
-        if self.config.api_key:
-            headers["Authorization"] = f"Bearer {self.config.api_key}"
-
-        endpoint = f"{self.base_url}/v1/tts/{job_id}/download"
-
-        try:
-            with httpx.Client(timeout=self.config.timeout) as client:
-                response = client.get(endpoint, headers=headers)
-                response.raise_for_status()
-
-                audio_bytes = response.content
-
-                if output_path:
-                    with open(output_path, "wb") as f:
-                        f.write(audio_bytes)
-                    logger.info(f"Audio saved to {output_path}")
-
-                return audio_bytes
-
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Blaze TTS download error: {e.response.status_code} - {e.response.text}"
-            )
-            raise
-        except httpx.RequestError as e:
-            logger.error(f"Blaze TTS request error: {str(e)}")
-            raise
-
-    def get_job_info(self, job_id: str) -> Dict[str, Any]:
-        """
-        Get information about a TTS job
-
-        Args:
-            job_id: Job ID returned from synthesize
-
-        Returns:
-            Dict containing job information
-        """
-        headers = {}
-        if self.config.api_key:
-            headers["Authorization"] = f"Bearer {self.config.api_key}"
-
-        endpoint = f"{self.base_url}/v1/tts/{job_id}/info"
-
-        try:
-            with httpx.Client(timeout=30) as client:
-                response = client.get(endpoint, headers=headers)
-                response.raise_for_status()
-                return response.json()
-
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Blaze TTS job info error: {e.response.status_code} - {e.response.text}"
-            )
-            raise
-        except httpx.RequestError as e:
-            logger.error(f"Blaze TTS request error: {str(e)}")
-            raise
-
-    def process(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process input according to TEN framework interface
-
-        This method implements the TEN framework extension interface.
-
-        Args:
-            input_data: Input dict with:
-                - text (str): Required. Text to synthesize
-                - speaker_id (str): Optional. Speaker ID (default: from config)
-                - language (str): Optional. Language code (default: from config)
-                - audio_speed (float): Optional. Audio speed (default: 1.0)
-                - audio_quality (int): Optional. Audio quality in kbps (default: 64)
-                - audio_format (str): Optional. Audio format (default: "wav")
-                - download_audio (bool): Optional. Download audio immediately (default: True)
-
-        Returns:
-            Output dict with:
-                - audio_data (bytes): Audio bytes if download_audio=True
-                - job_id (str): Job ID
-                - format (str): Audio format
-                - status (str): Job status
-        """
-        text = input_data.get("text")
-        if not text:
-            raise ValueError("text is required in input_data")
-
-        result = self.synthesize(
-            text=text,
-            speaker_id=input_data.get("speaker_id"),
-            language=input_data.get("language"),
-            audio_speed=input_data.get("audio_speed", 1.0),
-            audio_quality=input_data.get("audio_quality", 64),
-            audio_format=input_data.get("audio_format", "wav"),
-            media_type=input_data.get(
-                "media_type", MediaType.AUDIO_OGG_CODECS_OPUS
-            ),
-            normalization=input_data.get("normalization", "no"),
-            model=input_data.get("model", Model.V1_5_PRO),
-        )
-
-        job_id = result.get("id") or result.get("job_id")
-
-        # If immediate result requested, download audio
-        if job_id and input_data.get("download_audio", True):
-            try:
-                audio_bytes = self.download_audio(job_id)
-                return {
-                    "audio_data": audio_bytes,
-                    "job_id": job_id,
-                    "format": input_data.get("audio_format", "mp3"),
-                    "status": "completed",
-                    "size_bytes": len(audio_bytes),
-                }
-            except Exception as e:
-                # If download fails, return job_id for later retrieval
-                return {
-                    "job_id": job_id,
-                    "status": "processing",
-                    "error": str(e),
-                }
-
-        return {
-            "job_id": job_id,
-            "status": "processing",
-        }
-
-    def get_metadata(self) -> Dict[str, Any]:
-        """
-        Return extension metadata for TEN framework
-
-        This method implements the TEN framework extension interface.
-
-        Returns:
-            Dict with extension information
-        """
-        return {
-            "name": "blaze_tts_python",
-            "version": "1.0.0",
-            "description": "Blaze Text-to-Speech extension for TEN framework",
-            "capabilities": ["tts", "synthesis", "text_to_speech"],
-            "supported_formats": [
-                "audio/wav",
-                "audio/mpeg",
-                "audio/ogg",
-            ],
-            "supported_languages": ["vi", "en"],
-            "config_schema": {
-                "api_url": {
-                    "type": "string",
-                    "required": False,
-                    "default": "http://localhost:8000",
-                },
-                "api_key": {"type": "string", "required": False},
-                "language": {
-                    "type": "string",
-                    "required": False,
-                    "default": "vi",
-                },
-                "speaker_id": {"type": "string", "required": False},
-                "audio_speed": {
-                    "type": "float",
-                    "required": False,
-                    "default": 1.0,
-                },
-                "audio_quality": {
-                    "type": "integer",
-                    "required": False,
-                    "default": 64,
-                },
-            },
-        }
+def _parse(raw: str | bytes) -> dict[str, Any] | None:
+    if isinstance(raw, bytes):
+        return None
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    return message if isinstance(message, dict) else None
