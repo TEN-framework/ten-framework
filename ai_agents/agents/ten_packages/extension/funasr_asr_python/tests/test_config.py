@@ -43,3 +43,13 @@ def test_normalized_language():
     assert config.normalized_language == "zh-CN"
     config2 = FunASRConfig(params={"language": "auto"})
     assert config2.normalized_language == "auto"
+
+
+@pytest.mark.parametrize(
+    "tag, short",
+    [("zh-CN", "zh"), ("en-US", "en"), ("yue-CN", "yue")],
+)
+def test_language_hint_and_result_tag(tag, short):
+    config = FunASRConfig(params={"language": tag})
+    assert config.model_language == short
+    assert config.normalize_language(short) == tag

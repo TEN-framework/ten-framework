@@ -4,12 +4,13 @@
 #
 
 import asyncio
+import json
 import os
 from time import monotonic
 from typing import Optional
 from typing_extensions import override
 
-from ten_runtime import AsyncTenEnv, AudioFrame
+from ten_runtime import AsyncTenEnv, AudioFrame, Data
 from ten_ai_base.asr import (
     ASRBufferConfig,
     ASRBufferConfigModeKeep,
@@ -22,6 +23,8 @@ from ten_ai_base.message import (
     ModuleErrorCode,
 )
 from ten_ai_base.const import (
+    DATA_IN_ASR_FINALIZE,
+    PROPERTY_KEY_METADATA,
     LOG_CATEGORY_VENDOR,
     LOG_CATEGORY_KEY_POINT,
 )
@@ -29,7 +32,6 @@ from ten_ai_base.dumper import Dumper
 
 from .config import FunASRConfig
 from .const import MODULE_NAME_ASR, DUMP_FILE_NAME
-from .reconnect_manager import ReconnectManager
 from .funasr_client import FunASRClient
 
 
@@ -41,7 +43,10 @@ class FunASRExtension(AsyncASRBaseExtension):
         self.config: Optional[FunASRConfig] = None
         self.client: Optional[FunASRClient] = None
         self.audio_dumper: Optional[Dumper] = None
-        self.reconnect_manager: Optional[ReconnectManager] = None
+        self._input_lock = asyncio.Lock()
+        self._drained = asyncio.Event()
+        self._drained.set()
+        self._byte_remainder = 0
         self.sent_user_audio_duration_ms_before_last_reset: int = 0
         self._finalize_lock = asyncio.Lock()
 
@@ -54,16 +59,17 @@ class FunASRExtension(AsyncASRBaseExtension):
     async def on_init(self, ten_env: AsyncTenEnv) -> None:
         await super().on_init(ten_env)
 
-        # Initialize reconnection manager
-        self.reconnect_manager = ReconnectManager(logger=ten_env)
-
-        config_json, _ = await ten_env.get_property_to_json("")
-
         try:
+            config_json, error = await ten_env.get_property_to_json("")
+            if error:
+                raise ValueError("Could not read extension properties")
             self.config = FunASRConfig.model_validate_json(config_json)
-            self.config.update(self.config.params)
+            # Only log validated, non-sensitive settings.
             ten_env.log_info(
-                f"config: {self.config.to_json(sensitive_handling=True)}",
+                "config: "
+                + self.config.model_dump_json(
+                    include={"dump", "finalize_mode"}
+                ),
                 category=LOG_CATEGORY_KEY_POINT,
             )
 
@@ -75,15 +81,18 @@ class FunASRExtension(AsyncASRBaseExtension):
                 self.audio_dumper = Dumper(dump_file_path)
                 await self.audio_dumper.start()
 
-        except Exception as e:
-            ten_env.log_error(f"Invalid FunASR config: {e}")
-            self.config = FunASRConfig.model_validate_json("{}")
+        except Exception as exc:
+            # Validation exceptions can contain the complete input object.
+            message = f"FunASR initialization failed ({type(exc).__name__})"
+            ten_env.log_error(message)
+            self.config = None
+            self.auto_connect = False
             await self.send_asr_error(
                 ModuleError(
                     module=MODULE_NAME_ASR,
                     code=ModuleErrorCode.FATAL_ERROR.value,
-                    message=str(e),
-                ),
+                    message=message,
+                )
             )
 
     @override
@@ -96,7 +105,12 @@ class FunASRExtension(AsyncASRBaseExtension):
     @override
     async def start_connection(self) -> None:
         """Start ASR connection (load the local FunASR model)"""
-        assert self.config is not None
+        if self.config is None:
+            await self.on_disconnected(
+                code=ModuleErrorCode.FATAL_ERROR.value,
+                message="FunASR initialization failed",
+            )
+            return
         self.ten_env.log_info("Starting FunASR connection")
 
         try:
@@ -107,7 +121,7 @@ class FunASRExtension(AsyncASRBaseExtension):
             # Get configuration parameters
             model = self.config.params.get("model", "iic/SenseVoiceSmall")
             device = self.config.params.get("device", "cpu")
-            language = self.config.params.get("language", "auto")
+            language = self.config.model_language
             use_itn = self.config.params.get("use_itn", True)
             sample_rate = self.config.params.get("sample_rate", 16000)
 
@@ -123,19 +137,18 @@ class FunASRExtension(AsyncASRBaseExtension):
                 logger=self.ten_env,
             )
 
+            started = monotonic()
             await self.client.connect()
 
-            # Mark connection successful
-            if self.reconnect_manager:
-                self.reconnect_manager.mark_connection_successful()
-
-            await self.on_connected()
-
-            # Reset timeline
             self.sent_user_audio_duration_ms_before_last_reset += (
                 self.audio_timeline.get_total_user_audio_duration()
             )
             self.audio_timeline.reset()
+            self._byte_remainder = 0
+            await self.on_connected()
+            await self.send_connect_delay_metrics(
+                int((monotonic() - started) * 1000)
+            )
 
             self.ten_env.log_info(
                 "FunASR connection established",
@@ -183,8 +196,7 @@ class FunASRExtension(AsyncASRBaseExtension):
     @override
     def input_audio_sample_rate(self) -> int:
         """Input audio sample rate"""
-        assert self.config is not None
-        return self.config.params.get("sample_rate", 16000)
+        return 16000
 
     @override
     def buffer_strategy(self) -> ASRBufferConfig:
@@ -199,83 +211,90 @@ class FunASRExtension(AsyncASRBaseExtension):
         if not self.is_connected() or not self.client:
             return False
 
-        buf = None
         try:
             buf = frame.lock_buf()
-            audio_data = bytes(buf)
+            try:
+                audio_data = bytes(buf)
+            finally:
+                frame.unlock_buf(buf)
 
-            # Dump audio data
             if self.audio_dumper:
                 await self.audio_dumper.push_bytes(audio_data)
 
-            # Send to client
+            # The local client may call back before send_audio returns.
+            # Carry sub-millisecond PCM across frames, including split samples.
+            duration, self._byte_remainder = divmod(
+                self._byte_remainder + len(audio_data),
+                self.input_audio_sample_rate() * 2 // 1000,
+            )
+            if duration:
+                self.audio_timeline.add_user_audio(duration)
             await self.client.send_audio(audio_data)
-
             return True
-
         except Exception as e:
             self.ten_env.log_error(f"Error sending audio to FunASR: {e}")
             return False
+
+    @override
+    async def on_audio_frame(
+        self, ten_env: AsyncTenEnv, audio_frame: AudioFrame
+    ) -> None:
+        async with self._input_lock:
+            await super().on_audio_frame(ten_env, audio_frame)
+            if not self.audio_frames_queue.empty():
+                self._drained.clear()
+
+    @override
+    async def _handle_audio_frame(
+        self, ten_env: AsyncTenEnv, audio_frame: AudioFrame
+    ) -> None:
+        # TEN queues frames, but delivers finalize directly to on_data.
+        try:
+            await super()._handle_audio_frame(ten_env, audio_frame)
         finally:
-            if buf is not None:
-                frame.unlock_buf(buf)
+            if self.audio_frames_queue.empty():
+                self._drained.set()
+
+    @override
+    async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
+        if data.get_name() != DATA_IN_ASR_FINALIZE:
+            await super().on_data(ten_env, data)
+            return
+
+        # Serialize before the base assigns its shared finalize_id. Later
+        # frames must not overwrite the metadata of a pending completion.
+        async with self._input_lock:
+            await self._drained.wait()
+            previous = self.metadata
+            raw, error = data.get_property_to_json(PROPERTY_KEY_METADATA)
+            if raw and not error:
+                try:
+                    metadata = json.loads(raw)
+                    if isinstance(metadata, dict):
+                        self.metadata = metadata
+                except json.JSONDecodeError:
+                    ten_env.log_warn("Invalid FunASR finalize metadata")
+            try:
+                await super().on_data(ten_env, data)
+            finally:
+                self.metadata = previous
+
+    @override
+    async def on_stop(self, ten_env: AsyncTenEnv) -> None:
+        self._drained.set()
+        await super().on_stop(ten_env)
 
     @override
     async def finalize(self, _session_id: str | None) -> None:
         """Finalize recognition"""
-        assert self.config is not None
-
         async with self._finalize_lock:
-            started = monotonic()
             try:
-                finalize_mode = self.config.finalize_mode
-                if finalize_mode == "disconnect":
-                    await self._handle_finalize_disconnect()
-                elif finalize_mode == "silence":
-                    await self._handle_finalize_silence()
-                else:
-                    raise ValueError(f"invalid finalize mode: {finalize_mode}")
+                # Both finalize modes drain local PCM without injecting audio
+                # or discarding the loaded model.
+                if self.client:
+                    await self.client.finalize()
             finally:
-                # Each chunk is final, but only the drain ends the request.
                 await self.send_asr_finalize_end()
-                latency = int((monotonic() - started) * 1000)
-                self.ten_env.log_debug(f"FunASR finalize took {latency}ms")
-
-    async def _handle_finalize_disconnect(self) -> None:
-        """Handle disconnect mode finalization"""
-        if self.client:
-            await self.client.finalize()
-            self.ten_env.log_debug(
-                "FunASR finalize completed (disconnect mode)"
-            )
-
-    async def _handle_finalize_silence(self) -> None:
-        """Handle silence mode finalization"""
-        if self.client and self.config:
-            # Process any remaining audio
-            await self.client.finalize()
-            self.ten_env.log_debug("FunASR finalize completed (silence mode)")
-
-    async def _handle_reconnect(self) -> None:
-        """Handle reconnection"""
-        if not self.reconnect_manager:
-            self.ten_env.log_error("ReconnectManager not initialized")
-            return
-
-        success = await self.reconnect_manager.handle_reconnect(
-            connection_func=self.start_connection,
-            error_handler=self.send_asr_error,
-        )
-
-        if success:
-            self.ten_env.log_debug(
-                "Reconnection attempt initiated successfully"
-            )
-        else:
-            info = self.reconnect_manager.get_attempts_info()
-            self.ten_env.log_debug(
-                f"Reconnection attempt failed. Status: {info}"
-            )
 
     async def _on_result(
         self,
@@ -331,10 +350,7 @@ class FunASRExtension(AsyncASRBaseExtension):
             ),
             ModuleErrorVendorInfo(
                 vendor=self.vendor(),
-                code="unknown",
+                code="inference_failed",
                 message=error_msg,
             ),
         )
-
-        # Attempt reconnection
-        await self._handle_reconnect()

@@ -1,0 +1,8 @@
+{
+  "params": {
+    "model": "iic/SenseVoiceSmall",
+    "device": "cpu",
+    "language": "zh",
+    "sample_rate": 16000
+  }
+}

@@ -8,7 +8,7 @@ import re
 from typing import Optional, Callable
 
 import numpy as np
-from funasr import AutoModel
+import funasr
 from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
 
@@ -35,9 +35,9 @@ class FunASRClient:
         self.on_error_callback = on_error_callback
         self.logger = logger
 
-        self.model: Optional[AutoModel] = None
+        self.model: Optional[funasr.AutoModel] = None
         self.audio_buffer = bytearray()
-        self.processed_audio_duration_ms = 0
+        self._processed_samples = 0
         self.is_connected_flag = False
         self.processing_lock = asyncio.Lock()
 
@@ -56,7 +56,7 @@ class FunASRClient:
             loop = asyncio.get_event_loop()
             self.model = await loop.run_in_executor(
                 None,
-                lambda: AutoModel(
+                lambda: funasr.AutoModel(
                     model=self.model_id,
                     device=self.device,
                     disable_update=True,
@@ -79,7 +79,7 @@ class FunASRClient:
             self.is_connected_flag = False
             self.model = None
             self.audio_buffer.clear()
-            self.processed_audio_duration_ms = 0
+            self._processed_samples = 0
         if self.logger:
             self.logger.log_info("FunASR client disconnected")
 
@@ -87,16 +87,40 @@ class FunASRClient:
         """Check if model is loaded"""
         return self.is_connected_flag and self.model is not None
 
+    @property
+    def processed_audio_duration_ms(self) -> int:
+        return self._processed_samples * 1000 // self.sample_rate
+
+    def _window_ready(self) -> bool:
+        """End a turn on a pause or the window limit, not every second."""
+        count = len(self.audio_buffer) // 2
+        duration_ms = count * 1000 // self.sample_rate
+        if duration_ms >= self.max_audio_length_ms:
+            return True
+        if duration_ms < self.min_audio_length_ms:
+            return False
+
+        # A quiet 600 ms tail (about -50 dBFS RMS) after louder audio is
+        # a fallback for graphs without explicit finalize events. Keep all
+        # samples, including quiet speech and the tail, for transcription.
+        pcm = np.frombuffer(self.audio_buffer, dtype=np.int16, count=count)
+        tail = max(1, self.sample_rate * 600 // 1000)
+        if np.mean(np.square(pcm[-tail:], dtype=np.float32)) > 100**2:
+            return False
+        if not pcm.any():
+            return True
+        prefix = pcm[:-tail]
+        return bool(
+            prefix.size and (prefix.max() >= 1024 or prefix.min() <= -1024)
+        )
+
     async def send_audio(self, audio_data: bytes) -> None:
-        """Add audio data to buffer and process once enough has accumulated."""
+        """Buffer one PCM frame, processing at most one complete window."""
         async with self.processing_lock:
             if not self.is_connected():
                 return
             self.audio_buffer.extend(audio_data)
-            duration_ms = (
-                len(self.audio_buffer) * 1000 // (2 * self.sample_rate)
-            )
-            if duration_ms >= self.min_audio_length_ms:
+            if self._window_ready():
                 await self._process_audio()
 
     async def _process_audio(self, *, drain: bool = False) -> None:
@@ -111,18 +135,20 @@ class FunASRClient:
             audio_bytes = bytes(self.audio_buffer[:byte_count])
             del self.audio_buffer[:byte_count]
 
-            try:
-                # 16-bit PCM bytes -> float32 in [-1, 1]
-                audio_np = (
-                    np.frombuffer(audio_bytes, dtype=np.int16).astype(
-                        np.float32
-                    )
-                    / 32768.0
-                )
+            # Derive both endpoints from cumulative samples. This avoids
+            # losing fractional milliseconds on every chunk, even on errors.
+            start_ms = self.processed_audio_duration_ms
+            self._processed_samples += byte_count // 2
+            duration_ms = self.processed_audio_duration_ms - start_ms
+            pcm = np.frombuffer(audio_bytes, dtype=np.int16)
+            if not pcm.any():
+                # The model can hallucinate words on digital silence.
+                if drain:
+                    continue
+                break
 
-                duration_ms = int(len(audio_np) / self.sample_rate * 1000)
-                start_ms = self.processed_audio_duration_ms
-                self.processed_audio_duration_ms += duration_ms
+            try:
+                audio_np = pcm.astype(np.float32) / 32768.0
 
                 # Run inference in a thread pool to avoid blocking the loop
                 loop = asyncio.get_event_loop()

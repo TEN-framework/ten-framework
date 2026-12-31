@@ -1,37 +1,43 @@
-# FunASR ASR Python Extension
+# Local FunASR speech recognition for TEN
 
-A local (self-hosted) speech-to-text extension for TEN Framework, powered by
-[FunASR](https://github.com/modelscope/FunASR) — an open-source speech toolkit
-from Tongyi Lab with strong multilingual ASR (Chinese, Cantonese, English,
-Japanese, Korean and more). The model runs locally on CPU or CUDA; **no API key
-is required** and audio never leaves your machine.
+Use \`funasr_asr_python\` to transcribe 16 kHz mono PCM16 in a TEN graph.
+The default [SenseVoiceSmall](https://github.com/modelscope/FunASR) model
+runs locally on CPU and needs no API key. The first start downloads the
+model. Allow time and disk space for that download, or set \`params.model\`
+to an existing local model directory.
 
-It mirrors the existing `whisper_stt_python` extension, swapping faster-whisper
-for a local FunASR model — a natural fit for Chinese / Asian-language agents.
+## Setup
 
-## Features
+Install a compatible PyTorch and torchaudio pair for your CPU or CUDA
+environment first. Then install the extension requirements from this
+directory in the TEN Python environment.
 
-- Local, self-hosted ASR — no cloud, no API key, no per-minute billing.
-- Strong Chinese / multilingual recognition; default model **SenseVoice-Small**
-  auto-detects the spoken language and emits inverse-text-normalized text.
-- Swappable models via config (e.g. the flagship `FunAudioLLM/Fun-ASR-Nano-2512`
-  on GPU, or `paraformer-zh` for Chinese with timestamps).
-- CPU or CUDA via the `device` parameter.
+\`\`\`sh
+python -m pip install -r requirements.txt
+\`\`\`
 
-## Configuration (`property.json` → `params`)
+Use a current TEN setup with the ASR connection lifecycle API.
+Use the supplied \`property.json\` for CPU inference. To select a different
+device or language, change these entries under \`params\`.
 
-| Param | Default | Description |
-|---|---|---|
-| `model` | `iic/SenseVoiceSmall` | FunASR model id. Use `FunAudioLLM/Fun-ASR-Nano-2512` (flagship LLM-ASR) on GPU, or `paraformer-zh` for Chinese. |
-| `device` | `cpu` | `cpu` or `cuda`. |
-| `language` | `auto` | Language hint, or `auto` to detect. |
-| `use_itn` | `true` | Apply inverse text normalization. |
-| `sample_rate` | `16000` | Input PCM sample rate (16-bit mono). |
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| \`model\` | \`iic/SenseVoiceSmall\` | Model ID or local model directory. |
+| \`device\` | \`cpu\` | Use \`cuda\` with a compatible GPU installation. |
+| \`language\` | \`auto\` | SenseVoice also accepts \`zh\`, \`yue\`, \`en\`, \`ja\` and \`ko\`. |
+| \`use_itn\` | \`true\` | Apply inverse text normalization. |
+| \`sample_rate\` | \`16000\` | Resample other input rates before sending frames. |
 
-## Requirements
+## Handling a turn
 
-```
-pip install funasr
-```
+Send \`asr_finalize\` at the end of each turn for prompt results. The
+extension processes complete samples and emits final \`asr_result\` messages
+before \`asr_finalize_end\`. Results carry segment offsets and durations.
+There are no partial results or word-level timestamps.
 
-The model is downloaded automatically on first run.
+For graphs without explicit finalization, a quiet tail of 600 ms after
+speech can end a segment once at least a second is buffered. If your audio
+source stops sending frames, explicitly finalize the turn. Continuous audio is
+split at 30 seconds. Digital silence advances the clock without producing
+text. A failed inference reports a non-fatal error for that window and leaves
+the model available for the next turn.

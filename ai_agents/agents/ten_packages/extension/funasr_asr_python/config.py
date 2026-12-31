@@ -3,8 +3,8 @@
 # Licensed under the Apache License, Version 2.0.
 #
 
-from typing import Dict, Any
-from pydantic import BaseModel, Field
+from typing import Dict, Any, Literal
+from pydantic import BaseModel, Field, field_validator
 from ten_ai_base.utils import encrypt
 
 
@@ -16,17 +16,38 @@ class FunASRConfig(BaseModel):
     dump_path: str = "/tmp"
 
     # Finalize mode: "disconnect" or "silence"
-    finalize_mode: str = "disconnect"
+    finalize_mode: Literal["disconnect", "silence"] = "disconnect"
     silence_duration_ms: int = 1000
 
     # Vendor parameters (pass-through design)
     params: Dict[str, Any] = Field(default_factory=dict)
 
-    def update(self, params: Dict[str, Any]) -> None:
-        """Update configuration with additional parameters."""
-        for key, value in params.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
+    @field_validator("params")
+    @classmethod
+    def validate_params(cls, params: Dict[str, Any]) -> Dict[str, Any]:
+        if params.get("sample_rate", 16000) != 16000:
+            raise ValueError("FunASR requires 16 kHz PCM")
+        for key in ("model", "device", "language"):
+            if key in params and (
+                not isinstance(params[key], str) or not params[key].strip()
+            ):
+                raise ValueError(f"Invalid {key}")
+        if not isinstance(params.get("use_itn", True), bool):
+            raise ValueError("use_itn must be boolean")
+        return params
+
+    @property
+    def model_language(self) -> str:
+        """SenseVoice accepts short language hints, TEN emits locale tags."""
+        params = self.params or {}
+        language = params.get("language", "auto")
+        return {
+            "zh-CN": "zh",
+            "en-US": "en",
+            "yue-CN": "yue",
+            "ja-JP": "ja",
+            "ko-KR": "ko",
+        }.get(language, language)
 
     def to_json(self, sensitive_handling: bool = False) -> str:
         """Convert config to JSON string with optional sensitive data handling."""

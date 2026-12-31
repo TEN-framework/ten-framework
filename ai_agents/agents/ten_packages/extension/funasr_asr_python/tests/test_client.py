@@ -13,7 +13,7 @@ from funasr_asr_python.funasr_client import FunASRClient
 
 
 def pcm_samples(count: int) -> bytes:
-    return np.zeros(count, dtype=np.int16).tobytes()
+    return np.ones(count, dtype=np.int16).tobytes()
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ async def test_connect_failure_is_reported_by_extension_only() -> None:
     client = FunASRClient(on_error_callback=error_callback)
 
     with patch(
-        "funasr_asr_python.funasr_client.AutoModel",
+        "funasr.AutoModel",
         side_effect=RuntimeError("load failed"),
     ):
         with pytest.raises(RuntimeError, match="load failed"):
@@ -165,3 +165,73 @@ async def test_next_write_waits_for_finalize(client: FunASRClient) -> None:
 
     assert client.audio_buffer == pcm_samples(3)
     client.model.generate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_small_frames_stay_together_until_a_pause(
+    client: FunASRClient,
+) -> None:
+    client.sample_rate = 16000
+    active = np.full(320, -2048, dtype=np.int16)
+    quiet = np.full(320, 12, dtype=np.int16)
+    frames = [active] * 60 + [quiet] * 15 + [active] * 60
+    for frame in frames:
+        await client.send_audio(frame.tobytes())
+    client.model.generate.assert_not_called()
+
+    # 600 ms of room tone closes the turn even without an explicit finalize.
+    for _ in range(30):
+        await client.send_audio(quiet.tobytes())
+    client.model.generate.assert_called_once()
+    expected = np.concatenate(frames + [quiet] * 30)
+    np.testing.assert_array_equal(
+        client.model.generate.call_args.kwargs["input"],
+        expected.astype(np.float32) / 32768.0,
+    )
+    await client.finalize()
+    client.on_result_callback.assert_awaited_once()
+    assert client.on_result_callback.await_args.kwargs["duration_ms"] == 3300
+
+
+@pytest.mark.asyncio
+async def test_quiet_audio_is_not_discarded_or_split(
+    client: FunASRClient,
+) -> None:
+    client.sample_rate = 16000
+    for _ in range(100):
+        await client.send_audio(pcm_samples(320))
+    client.model.generate.assert_not_called()
+    await client.finalize()
+    client.model.generate.assert_called_once()
+    assert client.on_result_callback.await_args.kwargs["duration_ms"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_silent_window_advances_time_without_inference(
+    client: FunASRClient,
+) -> None:
+    client.sample_rate = 16000
+    await client.send_audio(bytes(32000))
+    await client.finalize()
+    client.model.generate.assert_not_called()
+    client.on_result_callback.assert_not_awaited()
+
+    await client.send_audio(bytes(30 * 32000) + pcm_samples(16000))
+    await client.finalize()
+    client.model.generate.assert_called_once()
+    assert client.on_result_callback.await_args.kwargs["start_ms"] == 31000
+
+
+@pytest.mark.asyncio
+async def test_offsets_follow_total_samples(client: FunASRClient) -> None:
+    client.sample_rate = 16000
+    for count in (16016, 16031, 16031):
+        await client.send_audio(pcm_samples(count))
+        await client.finalize()
+    assert [
+        (call.kwargs["start_ms"], call.kwargs["duration_ms"])
+        for call in client.on_result_callback.await_args_list
+    ] == [(0, 1001), (1001, 1001), (2002, 1002)]
+    assert client.processed_audio_duration_ms == 3004
+    await client.disconnect()
+    assert client.processed_audio_duration_ms == 0
