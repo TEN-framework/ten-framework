@@ -1,6 +1,7 @@
 """Independent first-text/first-audio observations at public provider boundaries."""
 
 import os
+import sys
 from contextlib import contextmanager
 from importlib import import_module
 from threading import RLock
@@ -94,6 +95,12 @@ HOOKS = {
         "soul_tts",
         "wss://qa-soul-llm.soulapp.cn/llm",
     ),
+    "nyolab_tts_python": (
+        "nyolab",
+        "NyoLabObserver",
+        "tts_client",
+        "wss://api.nyolab.ai/v1/tts",
+    ),
     "speko_tts2_python": (
         "speko",
         "SpekoObserver",
@@ -110,6 +117,7 @@ CONFIGS = {
     "minimax_tts_websocket": ("MinimaxTTSWebsocketConfig", "url"),
     "minimax_tts_websocket_duplex": ("MinimaxTTSWebsocketDuplexConfig", "url"),
     "soul_tts_python": ("SoulTTSWebsocketConfig", "url"),
+    "nyolab_tts_python": ("NYOTTSConfig", "base_url"),
     "speko_tts2_python": ("SpekoTTS2Config", "base_url"),
 }
 
@@ -120,6 +128,11 @@ def speko_stream_url(base_url):
     scheme = {"https": "wss", "http": "ws"}.get(parsed.scheme, parsed.scheme)
     path = parsed.path.rstrip("/") + "/v1/tts/stream"
     return urlunsplit((scheme, parsed.netloc, path, "", ""))
+
+
+def nyolab_tts_url(base_url):
+    """The NRSP TTS WebSocket under a configured gateway origin."""
+    return base_url.strip().rstrip("/") + "/v1/tts"
 
 
 def resolve_environment(value):
@@ -148,6 +161,8 @@ def effective_config(extension_name, config):
     url = getattr(normalized, field)
     if extension_name == "speko_tts2_python":
         url = speko_stream_url(url)
+    if extension_name == "nyolab_tts_python" and url:
+        url = nyolab_tts_url(url)
     return module, normalized, url
 
 
@@ -180,18 +195,25 @@ def install_ttfb_reference(extension_name, config, monkeypatch):
     hook = getattr(
         import_module(f".ttfb_hooks.{hook_module}", __package__), hook_class
     )
+    # The runtime may already have loaded the addon under its bare package
+    # name, so patch that copy of the transport module too.
+    modules = [module]
+    alias = sys.modules.get(f"{extension_name}.{filename}")
+    if alias is not None and alias is not module:
+        modules.append(alias)
     reference = TTFBReference()
     with monkeypatch.context() as scoped:
-        scoped.setattr(
-            module,
-            "websockets",
-            ObservedWebSockets(
-                module.websockets,
-                url,
-                None,
-                match_path=extension_name
-                != "elevenlabs_multiple_context_tts_python",
-                observer_factory=lambda: hook(reference),
-            ),
-        )
+        for target in modules:
+            scoped.setattr(
+                target,
+                "websockets",
+                ObservedWebSockets(
+                    target.websockets,
+                    url,
+                    None,
+                    match_path=extension_name
+                    != "elevenlabs_multiple_context_tts_python",
+                    observer_factory=lambda: hook(reference),
+                ),
+            )
         yield reference

@@ -1,0 +1,13 @@
+{
+  "dump": false,
+  "dump_path": "./tests/dump_output/",
+  "finalize_timeout_ms": 2000,
+  "params": {
+    "api_key": "${env:NYO_API_KEY}",
+    "base_url": "${env:NYO_BASE_URL|wss://api.nyolab.ai}",
+    "model": "fw/whisper-large-v3-pld-hil-norm",
+    "language": "hil",
+    "sample_rate": 16000,
+    "interim_results": true
+  }
+}

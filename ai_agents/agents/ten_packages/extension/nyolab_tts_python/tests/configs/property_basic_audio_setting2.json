@@ -1,0 +1,10 @@
+{
+  "dump": true,
+  "dump_path": "./tests/keep_dump_output/",
+  "params": {
+    "api_key": "${env:NYO_API_KEY}",
+    "base_url": "${env:NYO_BASE_URL|wss://api.nyolab.ai}",
+    "model": "halohalo/tts-hil",
+    "sample_rate": 16000
+  }
+}

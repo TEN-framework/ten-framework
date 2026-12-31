@@ -1,0 +1,10 @@
+{
+  "dump": false,
+  "params": {
+    "api_key": "${env:NYO_API_KEY}",
+    "base_url": "${env:NYO_BASE_URL|wss://api.nyolab.ai}",
+    "model": "halohalo/tts-fil",
+    "sample_rate": 24000,
+    "enable_words": true
+  }
+}

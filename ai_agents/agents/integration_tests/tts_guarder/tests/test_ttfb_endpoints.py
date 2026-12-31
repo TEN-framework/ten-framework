@@ -51,10 +51,18 @@ CASES = [
         {"params": {"api_key": "k", "base_url": "http://127.0.0.1:8080"}},
         "ws://127.0.0.1:8080/v1/tts/stream",
     ),
+    (
+        "nyolab_tts_python",
+        {"params": {"base_url": "wss://gw.test/"}},
+        "wss://gw.test/v1/tts",
+    ),
 ]
 
 # Normalization of these extensions also validates a required credential.
-MINIMAL_CONFIGS = {"speko_tts2_python": {"params": {"api_key": "k"}}}
+MINIMAL_CONFIGS = {
+    "speko_tts2_python": {"params": {"api_key": "k"}},
+    "nyolab_tts_python": {"params": {"base_url": "wss://api.nyolab.ai"}},
+}
 
 
 @pytest.mark.parametrize("vendor,config,expected", CASES)
