@@ -163,6 +163,27 @@ def test_turn_text_ignores_monitoring_events_and_collects_text_items():
     assert turn_text_from_event(json.dumps(event), 7) is None
 
 
+def test_turn_text_rejects_events_without_top_level_source():
+    event = {
+        "type": "workspace.event",
+        "event": {
+            "type": "session_turn_completed",
+            "session_id": 7,
+            "result": [{"type": "text", "text": "Not for TTS"}],
+        },
+    }
+    # A monitoring event that omits `source` must never reach the TTS path.
+    assert turn_text_from_event(json.dumps(event), 7) is None
+    # A malformed non-object `source` must be rejected as well.
+    event["event"]["source"] = "top_level"
+    assert turn_text_from_event(json.dumps(event), 7) is None
+    event["event"]["source"] = []
+    assert turn_text_from_event(json.dumps(event), 7) is None
+    # A genuine top-level event is still accepted.
+    event["event"]["source"] = {"type": "top_level"}
+    assert turn_text_from_event(json.dumps(event), 7) == (7, "Not for TTS")
+
+
 @pytest.mark.asyncio
 async def test_duplicate_asr_final_is_submitted_once():
     bridge = bridge_with_session()
