@@ -1,0 +1,10 @@
+{
+  "params": {
+    "model": "iic/SenseVoiceSmall",
+    "device": "cpu",
+    "language": "auto",
+    "sample_rate": 16000
+  },
+  "dump": true,
+  "dump_path": "./tests/dump_output/"
+}
