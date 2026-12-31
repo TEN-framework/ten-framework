@@ -26,6 +26,7 @@ SUPPORTED_WEBSOCKET_TTS_EXTENSIONS = {
     "speko_tts2_python",
     "bytedance_tts",
     "bytedance_tts_duplex",
+    "bytedance_seed_3",
     "minimax_tts_websocket",
     "minimax_tts_websocket_python",
     "rime_tts",
