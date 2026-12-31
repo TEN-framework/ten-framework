@@ -1,0 +1,2 @@
+websockets>=14
+pydantic>=2.12.5
