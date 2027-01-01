@@ -95,6 +95,7 @@ from ten_runtime import (
     StatusCode,
 )
 
+from spatius import AvatarSDKError
 from ten_ai_base.const import (
     CMD_IN_FLUSH,
     CMD_OUT_FLUSH,
@@ -337,8 +338,7 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
                 ten_env,
                 f"Failed to connect to avatar: {e}",
                 code=-1,
-                vendor_code=type(e).__name__,
-                vendor_message=str(e),
+                error=e,
             )
             raise
 
@@ -469,16 +469,14 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
         # Queue audio data
         try:
             self._dump_audio(audio_data, "in")
-            queue_size = self._in_audio_queue.qsize()
-            self._in_audio_queue.put_nowait(
-                QueuedAudioFrame(audio=bytes(audio_data))
-            )
-            ten_env.log_info(
-                f"{self.LOG_PREFIX} Queued audio: {len(audio_data)} bytes, "
-                f"queue_size={queue_size + 1}"
-            )
+            await self.accept_audio(bytes(audio_data))
         except Exception as e:
-            ten_env.log_warn(f"{self.LOG_PREFIX} Error queuing audio: {e}")
+            await self._send_error(
+                ten_env, f"Failed to accept audio: {e}", code=-1, error=e
+            )
+
+    async def accept_audio(self, audio: bytes) -> None:
+        self._in_audio_queue.put_nowait(QueuedAudioFrame(audio=audio))
 
     async def _process_audio_loop(self, ten_env: AsyncTenEnv) -> None:
         """Audio processing loop - calls send_audio_to_avatar()."""
@@ -520,8 +518,7 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
                     ten_env,
                     f"Failed to send audio to avatar: {e}",
                     code=-1,
-                    vendor_code=type(e).__name__,
-                    vendor_message=str(e),
+                    error=e,
                 )
         ten_env.log_info(f"{self.LOG_PREFIX} Audio processing loop ended")
 
@@ -590,8 +587,7 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
         message: str,
         code: int = 0,
         metadata: dict[str, Any] | None = None,
-        vendor_code: str = "",
-        vendor_message: str = "",
+        error: Exception | None = None,
     ) -> None:
         """Send error message."""
         ten_env.log_error(
@@ -608,6 +604,12 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
         error_metadata[VENDOR_METADATA_KEY] = self.get_vendor_metadata()
         turn_id = error_metadata.get("turn_id", 0)
 
+        vendor_code, vendor_message = "", message
+        if isinstance(error, AvatarSDKError):
+            vendor_code, vendor_message = error.code.value, error.message
+        elif error is not None:
+            vendor_code, vendor_message = type(error).__name__, str(error)
+
         data = Data.create("error")
         data.set_property_from_json(
             "",
@@ -619,7 +621,7 @@ class AsyncAvatarBaseExtension(AsyncExtension, ABC):
                 vendor_info=ModuleErrorVendorInfo(
                     vendor=self.get_vendor_name(),
                     code=vendor_code,
-                    message=vendor_message or message,
+                    message=vendor_message,
                 ),
                 metadata=error_metadata,
             ).model_dump_json(),
