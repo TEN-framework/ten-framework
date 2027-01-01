@@ -240,7 +240,7 @@ def test_api_protocol_sequence_and_ttfb(server):
         assert await wait_until(lambda: server.connection_count() == 1, 1.0)
         record = server.connection(0)
         assert record["path"] == "/v1/tts/live/with-timestamp"
-        assert record["headers"]["model"] == "speech-1.5"
+        assert record["headers"]["model"] == "s3-pro"
         assert record["headers"]["traceparent"].startswith("00-")
         assert [m["event"] for m in record["messages"]] == [
             "start",
